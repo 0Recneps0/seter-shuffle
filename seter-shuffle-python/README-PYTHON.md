@@ -19,6 +19,33 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-11-28.1: `shuffle-preview` prints the would-be
+shuffle order, changes nothing (not stable, not installed
+anywhere, on top of the v3.5 stable tree plus exp-2026-11-27.1).
+Flow and Rediscover both had preview commands; shuffle did not,
+so the only way to see what a shuffle looks like was to apply it
+and rebuild the playlist (the README even said so: "there is no
+preview-only shuffle command"). `./run.sh shuffle-preview
+[playlist] [size]` runs the same compute as shuffle (same
+Fisher-Yates draw, same artist spacing, same 100/250/500/1000/all
+size cap) and prints the first 25 songs plus the full-list
+spacing summary, but it never probes a mapping, never takes the
+run lock (so it runs while a build holds the lock), and never
+applies. A sized in-place preview is allowed (it only prints the
+first N), unlike a sized in-place shuffle, which still refuses
+because it would drop songs. The order is a fresh random draw, so
+a preview shows what a shuffle looks like, not the exact order a
+later shuffle will apply, the same convention as flowPreview and
+rediscover-preview; with the same --seed the preview and shuffle
+produce the identical order. Mac spot check if he wants it:
+`./run.sh shuffle-preview` prints the order and the spacing
+summary and changes nothing; do not run `./run.sh shuffle` on a
+real playlist to see it, that rebuilds the playlist. Still
+unproven on a Mac until a real preview runs through it. Nothing
+else in this build changes: only cli.py, run.sh, one new test
+file, one updated test pin, and the docs were touched, no bridge,
+flow, rediscover, dedupe, or installer file.
+
 EXPERIMENTAL 2026-11-27.1: Flow spaces albums apart, not just artists
 (not stable, not installed anywhere, on top of the v3.5 stable
 tree plus the unpublished 2026-11-26 staging: the daily.sh
@@ -398,8 +425,9 @@ the list. Same-artist partners are now skipped without burning a
 try, and draws per clash are capped at 300 so the loop cannot
 spin. Mac spot check if he wants it: `python3 -m unittest
 discover -s tests -q` inside the unzipped experimental tree
-prints only and changes nothing; there is no preview-only shuffle
-command, so do not run a shuffle on a real playlist to test this.
+prints only and changes nothing; do not run a shuffle on a real
+playlist to test this (since exp-2026-11-28.1 there is a
+preview-only shuffle command: `./run.sh shuffle-preview`).
 Still unproven on a Mac until a real library shuffle runs
 through it. Nothing else in this build changes: only shuffle.py
 and one new test file were touched, no bridge, run.sh, daily.sh,
@@ -795,6 +823,15 @@ From this directory:
 ./run.sh flow                   # build or refresh "SeTeR Flow"
 ./run.sh shuffle                # shuffle the whole library into "SeTeR Shuffle"
 ./run.sh shuffle "My Playlist"  # shuffle one playlist in place
+./run.sh shuffle-preview        # print the would-be shuffle order
+                                # (first 25 songs plus the full-list
+                                # spacing summary), change nothing:
+                                # no mapping probe, no lock, no apply
+./run.sh shuffle-preview "My Playlist" 100
+                                # same preview for one playlist, first
+                                # 100 songs; a sized preview drops
+                                # nothing, so it is allowed where a
+                                # sized in-place shuffle refuses
 ./run.sh rediscover-preview     # print Rediscover picks, change nothing
 ./run.sh rediscover             # refresh "SeTeR Rediscover" (history is
                                 # recorded only after a successful apply)
@@ -837,6 +874,7 @@ python3 -m seter_shuffle.cli audit --library dump.json
 python3 -m seter_shuffle.cli flowPreview --library dump.json --seed 42
 python3 -m seter_shuffle.cli flow --library dump.json --out order.json --order-txt order.txt
 python3 -m seter_shuffle.cli shuffle --library dump.json --out order.json --order-txt order.txt
+python3 -m seter_shuffle.cli shuffle-preview --library dump.json --seed 42
 python3 -m seter_shuffle.cli dedupe --library dump.json --out order.json --order-txt order.txt
 python3 -m seter_shuffle.cli rediscover-preview --library dump.json --history rediscover-history.tsv
 python3 -m seter_shuffle.cli record-history --history rediscover-history.tsv --ids-file order.txt
@@ -845,11 +883,12 @@ python3 -m seter_shuffle.cli validate-order --library dump.json --order-txt orde
 python3 -m seter_shuffle.cli validate-backup --backup backup.txt
 ```
 
-`flowPreview` and `rediscover-preview` never call the apply script and
-never write history. `rediscover` (the core command) also does not
-write history; the runner records it only after the apply succeeds, so
-a failed apply never burns a song's cooldown. `audit` never touches
-Music at all: it only counts what is in a dump file.
+`flowPreview`, `rediscover-preview`, and `shuffle-preview` never
+call the apply script and never write history. `rediscover` (the
+core command) also does not write history; the runner records it
+only after the apply succeeds, so a failed apply never burns a
+song's cooldown. `audit` never touches Music at all: it only
+counts what is in a dump file.
 
 ## The daily run
 

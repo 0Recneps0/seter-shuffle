@@ -33,6 +33,18 @@
 #                                   stamps the playlist description
 #                                   "Last reshuffled: <date/time>"
 #                                   best-effort (never fails the apply)
+#   ./run.sh shuffle-preview [playlist] [size]
+#                                   print the would-be shuffle order
+#                                   (first 25 songs plus the full-list
+#                                   spacing summary), change nothing:
+#                                   no mapping probe, no apply, no
+#                                   lock, so it can run while a build
+#                                   holds the lock; the order is a
+#                                   fresh random draw, so it shows
+#                                   what a shuffle looks like, not
+#                                   the exact order a later shuffle
+#                                   will apply (same as flowPreview
+#                                   and rediscover-preview)
 #   ./run.sh rediscover-preview     print Rediscover picks, change nothing
 #   ./run.sh rediscover             refresh "SeTeR Rediscover" and record
 #                                   history ONLY after a successful apply
@@ -1011,9 +1023,9 @@ else
   CMD="${1:-}"
 fi
 case "$CMD" in
-  audit|flowPreview|flow|shuffle|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups) ;;
+  audit|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups) ;;
   *)
-    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -1077,7 +1089,7 @@ acquire_lock() {
 # itself below: a dry run must skip the lock, and a refusal must
 # say DAILY SKIPPED, which the generic refusal cannot.
 case "$CMD" in
-  audit|flowPreview|rediscover-preview|menu|daily-status|organize|backups|daily) ;;
+  audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily) ;;
   *)
     if ! acquire_lock "run.sh $CMD"; then
       echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
@@ -2774,15 +2786,18 @@ fi
 # Shuffle size (v2.6 library-shuffle size choice, wired into
 # run.sh): ./run.sh shuffle [playlist] [size], or
 # ./run.sh shuffle [size] for a whole-library shuffle into
-# "SeTeR Shuffle", or SETER_SHUFFLE_SIZE. Size is one of
-# 100/250/500/1000/all; "all" and blank both mean the whole
-# library/playlist, which is also the daily default. An invalid
-# size refuses before any dump, so a typo cannot shuffle the
-# wrong slice. The CLI --size caps the shuffled output (first N
-# of the Fisher-Yates order, then artist-spaced), matching v2.6.
+# "SeTeR Shuffle", or SETER_SHUFFLE_SIZE. shuffle-preview takes
+# the same [playlist] [size] arguments and parses them here too,
+# so a preview shows the same slice a shuffle would build.
+# Size is one of 100/250/500/1000/all; "all" and blank both mean
+# the whole library/playlist, which is also the daily default.
+# An invalid size refuses before any dump, so a typo cannot
+# shuffle the wrong slice. The CLI --size caps the shuffled
+# output (first N of the Fisher-Yates order, then artist-spaced),
+# matching v2.6.
 SHUFFLE_PLAYLIST=""
 SHUFFLE_SIZE="${SETER_SHUFFLE_SIZE:-}"
-if [ "$CMD" = "shuffle" ]; then
+if [ "$CMD" = "shuffle" ] || [ "$CMD" = "shuffle-preview" ]; then
   if [ -n "${2:-}" ]; then
     case "$2" in
       100|250|500|1000|all) SHUFFLE_SIZE="$2" ;;
@@ -2792,7 +2807,7 @@ if [ "$CMD" = "shuffle" ]; then
   if [ -n "${3:-}" ]; then
     case "$3" in
       100|250|500|1000|all) SHUFFLE_SIZE="$3" ;;
-      *) echo "usage: $0 shuffle [playlist] [size: 100|250|500|1000|all]" >&2; exit 2 ;;
+      *) echo "usage: $0 $CMD [playlist] [size: 100|250|500|1000|all]" >&2; exit 2 ;;
     esac
   fi
   case "$SHUFFLE_SIZE" in
@@ -2802,8 +2817,12 @@ if [ "$CMD" = "shuffle" ]; then
   # Size applies ONLY to a whole-library shuffle into "SeTeR
   # Shuffle" (a generated playlist). An in-place shuffle must
   # reorder the whole playlist, never drop songs from it, so a
-  # sized in-place shuffle refuses here, before any dump.
-  if [ -n "$SHUFFLE_PLAYLIST" ] && [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
+  # sized in-place shuffle refuses here, before any dump. A
+  # sized in-place PREVIEW does not refuse: it prints only the
+  # first N of the shuffled order and drops nothing, so
+  # ./run.sh shuffle-preview <playlist> 100 is a 100-song sample
+  # of that playlist's shuffle.
+  if [ "$CMD" = "shuffle" ] && [ -n "$SHUFFLE_PLAYLIST" ] && [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
     echo "shuffle size applies only to a whole-library shuffle (./run.sh shuffle [size]); an in-place playlist shuffle always reorders the whole playlist" >&2
     exit 2
   fi
@@ -2840,7 +2859,7 @@ if [ "$CMD" = "dedupe" ]; then
   SOURCE_PLAYLIST="$2"
   TARGET_PLAYLIST="$2"
   step "dump playlist $SOURCE_PLAYLIST" osascript "$BRIDGE/dump-library.applescript" "$DUMP" "$SOURCE_PLAYLIST" || exit 1
-elif [ "$CMD" = "shuffle" ] && [ -n "$SHUFFLE_PLAYLIST" ]; then
+elif { [ "$CMD" = "shuffle" ] || [ "$CMD" = "shuffle-preview" ]; } && [ -n "$SHUFFLE_PLAYLIST" ]; then
   SOURCE_PLAYLIST="$SHUFFLE_PLAYLIST"
   TARGET_PLAYLIST="$SHUFFLE_PLAYLIST"
   step "dump playlist $SOURCE_PLAYLIST" osascript "$BRIDGE/dump-library.applescript" "$DUMP" "$SOURCE_PLAYLIST" || exit 1
@@ -3244,6 +3263,27 @@ case "$CMD" in
     fi
     apply_order "$TARGET_PLAYLIST" "shuffle"
     log "shuffle done"
+    ;;
+  shuffle-preview)
+    # Preview only (exp-2026-11-28.1): same compute as shuffle, no
+    # mapping probe (the pre-dump gate has no shuffle-preview case),
+    # no apply, no lock (read-only list above). The order files are
+    # written to the temp $WORK dir like the other previews and
+    # deleted with it on exit. A sized in-place preview is allowed
+    # here (it only prints the first N), unlike a sized in-place
+    # shuffle, which the size block above refuses.
+    if [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
+      if [ -n "${SOURCE_PLAYLIST:-}" ]; then
+        step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates --size "$SHUFFLE_SIZE" || exit 1
+      else
+        step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --size "$SHUFFLE_SIZE" || exit 1
+      fi
+    elif [ -n "${SOURCE_PLAYLIST:-}" ]; then
+      step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates || exit 1
+    else
+      step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
+    fi
+    log "shuffle-preview done; nothing was applied"
     ;;
   rediscover-preview)
     log "rediscover-preview (no Music changes)"

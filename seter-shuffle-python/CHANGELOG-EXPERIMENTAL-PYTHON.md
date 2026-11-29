@@ -7,6 +7,63 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-11-28 — EXPERIMENTAL: `shuffle-preview` prints the would-be shuffle order, changes nothing (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-27.1 (687 tests).
+
+What changed, nothing else:
+- New `run.sh shuffle-preview [playlist] [size]` and the matching
+  CLI subcommand (`shuffle-preview`, alias `shufflePreview`):
+  Flow and Rediscover both had preview commands, shuffle did not,
+  so the only way to see what a shuffle looks like was to apply
+  it and rebuild the playlist. The preview runs the same compute
+  as shuffle (the same Fisher-Yates draw, the same artist
+  spacing, the same 100/250/500/1000/all size cap, the same
+  --allow-duplicates rule for one-playlist dumps) and prints the
+  first 25 songs plus the full-list spacing summary, but it never
+  probes a mapping, never takes the run lock (so it runs while a
+  build holds the lock), and never applies. The order files are
+  written to the temp work dir like the other previews and
+  deleted with it on exit. A sized in-place preview is allowed
+  (it only prints the first N), unlike a sized in-place shuffle,
+  which still refuses because it would drop songs. The order is a
+  fresh random draw, so a preview shows what a shuffle looks
+  like, not the exact order a later shuffle will apply, the same
+  convention as flowPreview and rediscover-preview; with the same
+  --seed the preview and shuffle produce the identical order.
+  The old README line saying there is no preview-only shuffle
+  command is fixed to point at this one.
+- Tests: 704 pass (687 + 17 new in tests/test_shuffle_preview.py):
+  the CLI header ("Nothing was changed"), preview lines and
+  spacing summary, the same order as shuffle for the same seed
+  (order files identical apart from the command label), the
+  `shufflePreview` alias, the --size cap, the 25-song truncation
+  with "... and N more", a duplicate ID failing closed without
+  --allow-duplicates and passing with it, the order files written
+  with the preview label; run.sh wiring pins (command list and
+  usage, the read-only no-lock list, shared size parsing with the
+  sized in-place refusal staying shuffle-only, the playlist dump
+  source, the dispatch branch calling `cli shuffle-preview` with
+  no apply_order and no ensure_mapping_for anywhere); and live
+  runs of the real run.sh against a fake install tree with a fake
+  osascript dump (whole-library and playlist+size previews print
+  the order and summary, no lock dir, no mapping file, no backup
+  file; a preview runs while a build holds the lock and leaves
+  the lock alone; a bogus size refuses before any dump). The
+  read-only-list pin in tests/test_run_lock.py now includes
+  shuffle-preview. Three mutation checks on copies fail the new
+  tests (the "Nothing was changed" marker removed, 7 failures;
+  shuffle-preview dropped from the no-lock list, 1 failure; the
+  dispatch calling `cli shuffle` instead, 1 wiring + 3 live
+  failures).
+- Still unproven on a Mac: the preview is exercised here against
+  fixture dumps and a stubbed dump call, not a real library; the
+  dump path is the same one shuffle uses, and the compute is the
+  same one shuffle runs. Nothing about shuffle, flow, rediscover,
+  dedupe, undo, restore, the daily run, or the bridge changed.
+
 ## 2026-11-27 — EXPERIMENTAL: Flow spaces albums apart, not just artists (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
