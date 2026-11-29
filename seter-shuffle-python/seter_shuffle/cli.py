@@ -311,6 +311,18 @@ def build_parser() -> argparse.ArgumentParser:
     # flag only when it dumped one playlist, never for the library.
     p.add_argument("--allow-duplicates", action="store_true")
 
+    p = sub.add_parser(
+        "shuffle-preview", aliases=["shufflePreview"],
+        help="Shuffle ordering printed, nothing applied",
+    )
+    _add_common(p)
+    _add_settings(p)
+    p.add_argument("--size", type=int, default=None, help="cap the output")
+    p.add_argument("--playlist", default=None)
+    # Same rule as shuffle (see above): only a one-playlist dump
+    # may repeat an ID.
+    p.add_argument("--allow-duplicates", action="store_true")
+
     p = sub.add_parser("rediscover", help="Rediscover picks (no history write)")
     _add_common(p)
     _add_settings(p)
@@ -544,7 +556,10 @@ def _run(args: argparse.Namespace) -> int:
         args.library,
         allow_duplicates=(
             args.command == "dedupe"
-            or (args.command == "shuffle" and getattr(args, "allow_duplicates", False))
+            or (
+                args.command in ("shuffle", "shuffle-preview", "shufflePreview")
+                and getattr(args, "allow_duplicates", False)
+            )
         ),
     )
     settings = _settings_from(args)
@@ -573,7 +588,7 @@ def _run(args: argparse.Namespace) -> int:
             f"input tracks ({removed} duplicate entr{'y' if removed == 1 else 'ies'} removed; "
             f"matching by {'exact track ID and same artist + title' if args.match == 'song' else 'exact track ID only'})."
         )
-    elif command == "shuffle":
+    elif command in ("shuffle", "shuffle-preview", "shufflePreview"):
         ordered = shuffle_tracks(
             tracks,
             spacing=settings.artist_spacing,
@@ -585,6 +600,8 @@ def _run(args: argparse.Namespace) -> int:
         energies: list[int] | None = None
         eligible = len(tracks)
         header = f"Shuffle: {len(ordered)} songs from {eligible} input tracks."
+        if command in ("shuffle-preview", "shufflePreview"):
+            header += " Nothing was changed."
     elif command in ("rediscover", "rediscover-preview"):
         history: set[str] = set()
         if args.history:
@@ -655,7 +672,7 @@ def _run(args: argparse.Namespace) -> int:
                     )
         for line in _preview_lines(ordered, energies, settings.preview_show):
             print(line)
-        if command == "shuffle":
+        if command in ("shuffle", "shuffle-preview", "shufflePreview"):
             summary = shuffle_summary(
                 ordered, settings.artist_spacing, settings.featuring_is_same_artist
             )
