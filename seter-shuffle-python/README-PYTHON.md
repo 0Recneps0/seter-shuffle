@@ -19,6 +19,44 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-11-29.1: Shuffle spreads albums apart, not just artists
+(not stable, not installed anywhere, on top of the v3.5 stable tree
+plus exp-2026-11-28.1). Flow got album spacing on 2026-11-27, but
+shuffle's repair pass was still artist-only: a soundtrack or
+compilation has a different artist on nearly every track, so three
+songs from the same album could land adjacent even though no artist
+repeated. Measured here before the fix, a 100-song shuffle with 30
+tracks from one soundtrack left 14.05 same-album clashes per run,
+essentially the pure-random level (15.06), while artist clashes
+were 0. The repair pass now treats a repeated album within the
+spacing window as a clash too, repaired by the same swaps: a swap
+partner is skipped only when swapping it cannot change either clash
+count (same artist AND same album), and the local clash measure
+counts artist and album clashes separately, so a swap that fixes an
+album clash while an artist clash stays still counts as progress.
+After the fix the same pool leaves 2.40 album clashes per run
+(worst 5), and Rediscover picks improve the same way (5.00 to 1.55
+per run). The leftovers are true local minima: no single swap
+strictly reduces the clash count, verified by an exhaustive check,
+so the pass stays best effort exactly like the artist repair.
+Rediscover's final ordering gets the same spacing, since it uses
+the same repair pass. The shuffle summary line now reports both
+counts ("0 same-artist clashes ... , 0 same-album clashes ...").
+The album key folds case and whitespace, so "Greatest Hits" and
+"greatest  hits" count as one album, and a blank album never
+counts, so untagged tracks are never spaced apart. There is nothing
+new to configure: album spacing shares the artist-spacing window
+(default 2). Mac spot check if he wants it: run the tests inside
+the unzipped experimental tree (`python3 -m unittest discover -s
+tests -q`), which prints only and changes nothing; do not run
+`./run.sh shuffle` on a real playlist to see it, that rebuilds
+the playlist. Still unproven on a Mac until a real shuffle runs
+through it. Nothing else in this build changes: only shuffle.py,
+artists.py (album_key moved there so both Flow and shuffle use
+one definition), flow.py (same import), rediscover.py, two updated
+test pins, one new test file, and the docs were touched, no bridge,
+run.sh, cli.py, or installer file.
+
 EXPERIMENTAL 2026-11-28.1: `shuffle-preview` prints the would-be
 shuffle order, changes nothing (not stable, not installed
 anywhere, on top of the v3.5 stable tree plus exp-2026-11-27.1).
@@ -1107,10 +1145,13 @@ this procedure runs on a real playlist first, and nothing runs on
 - Genre grouping is substring matching, so "K-Pop" lands in the pop
   group, exactly as in the AppleScript build.
 - Rediscover picks are shuffled and artist-spread after picking, as
-  in v2.6; the playlist does not play best-songs-first.
+  in v2.6; the playlist does not play best-songs-first. The spread
+  also separates albums now (2026-11-29 experimental), same as
+  shuffle, so a soundtrack's picks do not cluster together.
 - Artist spacing is best effort. With spacing=2, at least 2 songs must
   sit between repeats, so a library dominated by one or two artists
   cannot be fully separated, and the pass gives up rather than looping.
+  Album spacing is best effort the same way.
 
 
 ## What counts as a duplicate (dedupe)

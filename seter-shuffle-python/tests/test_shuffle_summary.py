@@ -46,7 +46,8 @@ class TestShuffleSummary(unittest.TestCase):
         self.assertEqual(
             shuffle_summary(tracks, 2),
             "Shuffle: 4 songs, 4 artists, 0 same-artist clashes "
-            "within spacing 2, max 1 by one artist.",
+            "within spacing 2, 0 same-album clashes within spacing 2, "
+            "max 1 by one artist.",
         )
 
     def test_back_to_back_counts_one_clash_position(self):
@@ -54,7 +55,8 @@ class TestShuffleSummary(unittest.TestCase):
         self.assertEqual(
             shuffle_summary(tracks, 2),
             "Shuffle: 3 songs, 2 artists, 1 same-artist clash "
-            "within spacing 2, max 2 by one artist.",
+            "within spacing 2, 0 same-album clashes within spacing 2, "
+            "max 2 by one artist.",
         )
 
     def test_clash_within_spacing_two_not_beyond(self):
@@ -70,7 +72,8 @@ class TestShuffleSummary(unittest.TestCase):
         tracks = [_track(p, "") for p in "ABC"]
         self.assertEqual(
             shuffle_summary(tracks, 2),
-            "Shuffle: 3 songs, 0 artists, 0 same-artist clashes within spacing 2.",
+            "Shuffle: 3 songs, 0 artists, 0 same-artist clashes "
+            "within spacing 2, 0 same-album clashes within spacing 2.",
         )
 
     def test_max_per_artist(self):
@@ -84,7 +87,8 @@ class TestShuffleSummary(unittest.TestCase):
         self.assertEqual(
             shuffle_summary(tracks, 2),
             "Shuffle: 1 song, 1 artist, 0 same-artist clashes "
-            "within spacing 2, max 1 by one artist.",
+            "within spacing 2, 0 same-album clashes within spacing 2, "
+            "max 1 by one artist.",
         )
 
     def test_case_insensitive_keys_count_as_one_artist(self):

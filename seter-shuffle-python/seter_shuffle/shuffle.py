@@ -34,6 +34,25 @@ reinvented:
 - It is best effort by design: an artist who makes up most of the list
   cannot be fully separated, and the pass gives up rather than looping
   forever.
+- ALBUM SPACING (2026-11-29 experimental): the same defect class Flow
+  had before its 2026-11-27 fix. A soundtrack or compilation has a
+  different artist on nearly every track, so the artist-only repair
+  pass was blind to it: measured here, a 100-song shuffle with 30
+  tracks from one soundtrack left 14.05 same-album clashes per run,
+  essentially the pure-random level (15.06), while artist clashes
+  were 0. `spread_artists` now also treats a repeated album within
+  the spacing window as a clash, with the same best-effort repair:
+  a swap partner is skipped only when swapping it cannot change
+  either clash count (same artist AND same album), and blank albums
+  never clash, so untagged tracks are never spaced against each
+  other. The local clash measure counts artist and album clashes
+  separately, so a swap that fixes an album clash while an artist
+  clash stays still counts as progress: with one artist on every
+  track, a position count would never move and the album repair
+  could not see its own progress. `shuffle_tracks` and Rediscover's
+  final ordering both pass album keys through, so both get the
+  spacing; callers that pass no album keys get exactly the old
+  artist-only behaviour.
 
 Both functions take an explicit random.Random so tests can seed them
 and replay an exact order. Passing no rng uses SystemRandom-grade
@@ -53,7 +72,7 @@ from __future__ import annotations
 import random
 from typing import Sequence, TypeVar
 
-from .artists import artist_compare_key
+from .artists import album_key, artist_compare_key
 
 T = TypeVar("T")
 
@@ -77,8 +96,11 @@ def fisher_yates(items: Sequence[T], rng: random.Random | None = None) -> list[T
     return order
 
 
-def _clashes_at(order: list[int], keys: list[str], p: int, spacing: int) -> bool:
-    """Does the item at 0-based position p clash with a nearby same artist?"""
+def _key_clashes_at(order: list[int], keys: list[str], p: int, spacing: int) -> bool:
+    """Does the key at 0-based position p recur within `spacing` positions?
+
+    One key list only (artist or album); blank keys never clash.
+    """
     n = len(order)
     if p < 0 or p >= n - 1:
         return False
@@ -92,23 +114,74 @@ def _clashes_at(order: list[int], keys: list[str], p: int, spacing: int) -> bool
     return False
 
 
-def _local_clashes(
-    order: list[int], keys: list[str], spacing: int, i: int, j: int
+def _clashes_at(
+    order: list[int],
+    keys: list[str],
+    p: int,
+    spacing: int,
+    album_keys: list[str] | None = None,
+) -> bool:
+    """Does the item at 0-based position p clash with a nearby same artist or album?
+
+    A clash is a repeated artist key OR, when album_keys is given, a
+    repeated album key within the spacing window. With no album keys
+    this is exactly the old artist-only check.
+    """
+    if _key_clashes_at(order, keys, p, spacing):
+        return True
+    if album_keys is not None and _key_clashes_at(order, album_keys, p, spacing):
+        return True
+    return False
+
+
+def _clash_kinds_at(
+    order: list[int],
+    keys: list[str],
+    p: int,
+    spacing: int,
+    album_keys: list[str] | None = None,
 ) -> int:
-    """Clash count over positions a swap of i and j can change.
+    """How many clash kinds the item at p has: 0, 1, or 2.
+
+    Artist and album are counted separately, so a swap that fixes
+    one kind while the other stays is still an improvement. That
+    matters when one kind saturates the list: with one artist on
+    every track, every position clashes on artist, so a
+    position-count would never move and the album repair could
+    never see its own progress. With no album keys this is exactly
+    1 whenever _clashes_at is true, so artist-only behaviour is
+    unchanged.
+    """
+    kinds = 0
+    if _key_clashes_at(order, keys, p, spacing):
+        kinds += 1
+    if album_keys is not None and _key_clashes_at(order, album_keys, p, spacing):
+        kinds += 1
+    return kinds
+
+
+def _local_clashes(
+    order: list[int],
+    keys: list[str],
+    spacing: int,
+    i: int,
+    j: int,
+    album_keys: list[str] | None = None,
+) -> int:
+    """Clash-kind count over positions a swap of i and j can change.
 
     Mirrors v2.6's localClashes: the `spacing` positions before each of
     i and j, plus each position itself. Positions outside the list do
-    not clash (matching v2.6's clashesAt guard).
+    not clash (matching v2.6's clashesAt guard). Counts kinds, not
+    positions, so a swap that fixes an album clash while an artist
+    clash stays (or vice versa) still counts as an improvement.
     """
     count = 0
     for p in range(i - spacing, i + 1):
-        if _clashes_at(order, keys, p, spacing):
-            count += 1
+        count += _clash_kinds_at(order, keys, p, spacing, album_keys)
     for p in range(j - spacing, j + 1):
         if p < i - spacing or p > i:
-            if _clashes_at(order, keys, p, spacing):
-                count += 1
+            count += _clash_kinds_at(order, keys, p, spacing, album_keys)
     return count
 
 
@@ -117,6 +190,7 @@ def spread_artists(
     keys: list[str],
     spacing: int,
     rng: random.Random | None = None,
+    album_keys: list[str] | None = None,
 ) -> list[int]:
     """Repair same-artist clashes in an index order, best effort.
 
@@ -126,6 +200,13 @@ def spread_artists(
     partners in order is tried before giving up on that clash (see
     the module docstring); the scan costs scan evaluations, not
     random-try attempts, so it cannot starve later clashes.
+    With album_keys, a repeated album within the spacing window is
+    a clash too, repaired by the same pass; without them the pass
+    is exactly the old artist-only repair. A swap partner is skipped
+    only when swapping it cannot change either clash count: same
+    artist AND same album (or no album keys at all, where same
+    artist alone is enough). Two same-artist songs from different
+    albums are still tried, because the swap moves the albums.
     """
     rng = rng or random.Random()
     n = len(order)
@@ -139,27 +220,36 @@ def spread_artists(
     for _pass in range(_MAX_PASSES):
         bad = 0
         for p in range(n - 1):
-            if _clashes_at(result, keys, p, spacing):
+            if _clashes_at(result, keys, p, spacing, album_keys):
                 fixed = False
                 tries = 0
                 for _draw in range(_MAX_DRAWS_PER_CLASH):
                     if tries >= _TRIES_PER_CLASH or attempts_left < 1:
                         break
                     j = rng.randrange(n)
-                    # A same-artist partner can never change the clash
-                    # count: swapping two songs by the same artist
-                    # leaves every position's key unchanged, so the
-                    # before/after check would always tie and revert.
-                    # Skip it without burning a try or an attempt.
-                    # j == p is the same case. The draw cap bounds
+                    # A partner that cannot change the clash count
+                    # is skipped without burning a try or an attempt:
+                    # swapping two songs by the same artist from the
+                    # same album leaves every position's key
+                    # unchanged, so the before/after check would
+                    # always tie and revert. j == p is the same case.
+                    # Two same-artist songs from different albums
+                    # are NOT skipped: the swap moves the albums and
+                    # can fix an album clash. The draw cap bounds
                     # the loop when one artist dominates the list.
-                    if j == p or keys[result[j]] == keys[result[p]]:
+                    if j == p or (
+                        keys[result[j]] == keys[result[p]]
+                        and (
+                            album_keys is None
+                            or album_keys[result[j]] == album_keys[result[p]]
+                        )
+                    ):
                         continue
                     tries += 1
                     attempts_left -= 1
-                    before = _local_clashes(result, keys, spacing, p, j)
+                    before = _local_clashes(result, keys, spacing, p, j, album_keys)
                     result[p], result[j] = result[j], result[p]
-                    after = _local_clashes(result, keys, spacing, p, j)
+                    after = _local_clashes(result, keys, spacing, p, j, album_keys)
                     if after < before:
                         fixed = True
                         break
@@ -167,7 +257,7 @@ def spread_artists(
                 if not fixed and scans_left >= 1:
                     # Deterministic fallback: walk the partners in
                     # order and take the first swap that strictly
-                    # reduces the local clash count. Same-artist
+                    # reduces the local clash count. Unchangeable
                     # partners are skipped for the same reason as
                     # above. Each evaluated swap costs one scan
                     # evaluation from the separate scan budget, never
@@ -175,12 +265,18 @@ def spread_artists(
                     for j in range(n):
                         if scans_left < 1:
                             break
-                        if j == p or keys[result[j]] == keys[result[p]]:
+                        if j == p or (
+                            keys[result[j]] == keys[result[p]]
+                            and (
+                                album_keys is None
+                                or album_keys[result[j]] == album_keys[result[p]]
+                            )
+                        ):
                             continue
                         scans_left -= 1
-                        before = _local_clashes(result, keys, spacing, p, j)
+                        before = _local_clashes(result, keys, spacing, p, j, album_keys)
                         result[p], result[j] = result[j], result[p]
-                        after = _local_clashes(result, keys, spacing, p, j)
+                        after = _local_clashes(result, keys, spacing, p, j, album_keys)
                         if after < before:
                             fixed = True
                             break
@@ -209,22 +305,29 @@ def shuffle_summary(
     the repair pass is best effort, and when one artist dominates the
     list clashes remain. This line covers the whole ordered list: its
     size, its distinct artists, how many positions still clash with
-    the same artist within `spacing` (the same clash rule
-    spread_artists uses), and the most songs by one artist. It
-    changes nothing: it only describes an order already computed.
-    Tracks with no artist string never clash and do not count toward
-    the per-artist max, and when no track names an artist at all the
-    max clause is left out too. Artist keys come from
+    the same artist within `spacing` and how many with the same album
+    (the same clash rule spread_artists uses), and the most songs by
+    one artist. It changes nothing: it only describes an order already
+    computed. Tracks with no artist string never clash and do not
+    count toward the per-artist max, and when no track names an artist
+    at all the max clause is left out too; tracks with no album string
+    never count as an album clash. Artist keys come from
     artist_compare_key, so the case, whitespace, and NFKC fixes
-    apply here as well.
+    apply here as well, and album keys from album_key likewise.
     """
     if not tracks:
         return None
     keys = [artist_compare_key(t.artist, featuring_is_same_artist) for t in tracks]
+    albums = [album_key(t.album) for t in tracks]
     n = len(tracks)
     identity = list(range(n))
     clashes = sum(
         1 for p in range(n - 1) if _clashes_at(identity, keys, p, spacing)
+    )
+    album_clashes = sum(
+        1
+        for p in range(n - 1)
+        if _key_clashes_at(identity, albums, p, spacing)
     )
     distinct = len({key for key in keys if key != ""})
     per_artist: dict[str, int] = {}
@@ -234,10 +337,12 @@ def shuffle_summary(
     noun = "song" if n == 1 else "songs"
     artist_noun = "artist" if distinct == 1 else "artists"
     clash_noun = "clash" if clashes == 1 else "clashes"
+    album_noun = "clash" if album_clashes == 1 else "clashes"
     parts = [
         f"{n} {noun}",
         f"{distinct} {artist_noun}",
         f"{clashes} same-artist {clash_noun} within spacing {spacing}",
+        f"{album_clashes} same-album {album_noun} within spacing {spacing}",
     ]
     if per_artist:
         parts.append(f"max {max(per_artist.values())} by one artist")
@@ -256,15 +361,19 @@ def shuffle_tracks(
 
     With `size`, only the first `size` shuffled tracks are returned; the
     spacing pass runs on the returned slice, matching the library-shuffle
-    size choice in v2.6. The input sequence is never mutated.
+    size choice in v2.6. The input sequence is never mutated. The
+    spacing pass also spreads albums apart (see the module docstring):
+    a soundtrack with a different artist on every track still gets
+    its songs separated.
     """
     rng = rng or random.Random()
     keys = [
         artist_compare_key(t.artist, featuring_is_same_artist, split_collabs)
         for t in tracks
     ]
+    album_keys = [album_key(t.album) for t in tracks]
     indices = fisher_yates(range(len(tracks)), rng)
     if size is not None:
         indices = indices[: max(0, size)]
-    indices = spread_artists(indices, keys, spacing, rng)
+    indices = spread_artists(indices, keys, spacing, rng, album_keys)
     return [tracks[i] for i in indices]

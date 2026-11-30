@@ -37,8 +37,9 @@ Rules (see the v2.6 header, reproduced here so this module stands alone):
   last resort only, so a small pool does not break the cooldown
   when an artist-cap break would have filled the slot, or break
   the cap when a cooldown break would have.
-- ORDER: picks are shuffled (Fisher-Yates) and spread by artist, so the
-  playlist does not play best-songs-first. rediscover-preview also
+- ORDER: picks are shuffled (Fisher-Yates) and spread by artist and
+  album, so the playlist does not play best-songs-first and a
+  soundtrack's tracks do not cluster together. rediscover-preview also
   prints a one-line summary of the whole pick list (never-played /
   favorited / 4-5-star counts, forgotten range, max per artist), so
   the capped preview list does not hide what the picks are made of;
@@ -58,7 +59,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from .artists import artist_compare_key
+from .artists import album_key, artist_compare_key
 from .settings import Settings
 from .shuffle import fisher_yates, spread_artists
 from .tracks import Track, split_duplicates
@@ -278,7 +279,11 @@ def pick_rediscover(
         for t in picked
     ]
     order = spread_artists(
-        fisher_yates(range(len(picked)), rng), keys, settings.artist_spacing, rng
+        fisher_yates(range(len(picked)), rng),
+        keys,
+        settings.artist_spacing,
+        rng,
+        [album_key(t.album) for t in picked],
     )
     return [picked[i] for i in order], len(candidates), target
 

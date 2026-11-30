@@ -140,12 +140,11 @@ from __future__ import annotations
 
 import random
 import sys
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Mapping, Sequence
 
-from .artists import artist_compare_key
+from .artists import album_key, artist_compare_key
 from .settings import Settings
 from .tracks import Track, dump_now
 
@@ -527,19 +526,6 @@ _DIRECTION_PENALTY = 5
 _STRANDED_MIN_LATER_MISS = 20
 _STRANDED_IMPROVEMENT = 10
 _STRANDED_PENALTY = 500
-
-
-def album_key(album: str | None) -> str:
-    """Comparable album key: NFKC + casefold + whitespace collapse.
-
-    Same normalisation as artist_compare_key minus the featuring
-    and collab handling (albums have neither). Blank, whitespace-
-    only, and None map to "" (never a clash), so tracks with no
-    album tag are never spaced against each other.
-    """
-    if album is None:
-        return ""
-    return " ".join(unicodedata.normalize("NFKC", str(album)).casefold().split())
 
 
 # Album spacing (see the ALBUM SPACING docstring above). Same value

@@ -83,7 +83,8 @@ class CliShufflePreviewTests(unittest.TestCase):
         self.assertEqual(
             lines[9],
             "Shuffle: 8 songs, 4 artists, 0 same-artist clashes "
-            "within spacing 2, max 3 by one artist.",
+            "within spacing 2, 0 same-album clashes within spacing 2, "
+            "max 3 by one artist.",
         )
 
     def test_preview_same_order_as_shuffle_for_same_seed(self) -> None:

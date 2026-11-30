@@ -7,6 +7,67 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-11-29 — EXPERIMENTAL: Shuffle spreads albums apart, not just artists (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-28.1 (704 tests).
+
+What changed, nothing else:
+- Shuffle's repair pass now treats a repeated album within the
+  spacing window as a clash, the same defect class Flow had
+  before its 2026-11-27 fix: a soundtrack or compilation has a
+  different artist on nearly every track, so the artist-only
+  repair was blind to it. Measured here before the fix, a
+  100-song shuffle with 30 tracks from one soundtrack left 14.05
+  same-album clashes per run (worst 17), essentially the
+  pure-random level (15.06), while artist clashes were 0. A swap
+  partner is skipped only when swapping it cannot change either
+  clash count (same artist AND same album), so two same-artist
+  songs from different albums are still tried as partners. The
+  local clash measure counts artist and album clashes separately,
+  so a swap that fixes an album clash while an artist clash stays
+  still counts as progress: with one artist on every track, a
+  position count would never move and the album repair could not
+  see its own progress (caught while writing the tests: the first
+  version of the same-artist test left the order untouched, and
+  the kind-counting fix brought it to 0.5 mean album clashes).
+  `shuffle_tracks` and Rediscover's final ordering both pass album
+  keys through, so both get the spacing; callers that pass no album
+  keys get exactly the old artist-only repair. `album_key` moved
+  from flow.py to artists.py so both Flow and shuffle use one
+  definition (Flow imports it; `flow.album_key` still resolves).
+  The shuffle summary line now reports both counts ("0
+  same-artist clashes ... , 0 same-album clashes ...").
+- Tests: 719 pass (704 + 15 new in tests/test_shuffle_album_spacing.py):
+  the soundtrack pool separated (2.40 mean album clashes, worst 5,
+  artist clashes 0), the harder 45/100 pool improved (18.75 mean vs
+  ~31 random), spacing 1 back-to-back only (0), a single-album pool
+  still completing, blank albums never spaced (identical order to
+  the no-album-keys call), no album keys behaving as before,
+  same-artist/different-album partners tried (1.0 mean, worst 2,
+  vs ~4 random), artist spacing not regressed by album keys
+  (dominant-artist mean 5.95 with album keys vs 6.05 without),
+  the summary album-clash counts, and a Rediscover integration
+  test (album clashes 5.00 to 1.55 per run on the same picks).
+  Two test-design bugs were caught by the mutation checks and
+  fixed: the clash-counting helpers first measured through
+  `_clashes_at`, so a mutant that ignored albums made every count
+  read 0 and the tests pass vacuously (helpers now count directly
+  from the tracks), and the same-artist test first used distinct
+  albums, which can never clash (now five songs from each of two
+  albums). Four mutation checks on copies fail the new tests (the
+  album check removed from `_clashes_at` plus kind-counting
+  reverted, 6 failures; album keys dropped from `shuffle_tracks`,
+  4 failures; album keys dropped from Rediscover's spread, 1
+  failure; the kind-counting revert alone strands the
+  same-artist pool, covered by the same 6).
+- Still unproven on a Mac: the repair change is exercised here
+  against fixture pools, not a real library; the album string
+  comes from the existing dump field, which the bridge already
+  writes. Nothing about undo, restore, the daily run, or the
+  bridge changed.
+
 ## 2026-11-28 — EXPERIMENTAL: `shuffle-preview` prints the would-be shuffle order, changes nothing (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
