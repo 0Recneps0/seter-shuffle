@@ -19,6 +19,32 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-11-30.1: Flow's pool draw is stratified by energy,
+so the arc rises and falls even when hot or cold songs are rare
+(not stable, not installed anywhere, on top of the v3.5 stable tree
+plus exp-2026-11-29.1). When a library holds more songs than the
+Flow pool cap (default 400), the pool used to be a uniform random
+draw, so in a library that is mostly mid-energy songs the pool could
+hold too few hot or cold songs for the arc to work with. Measured
+here before the fix, a 10,000-song library that is 98% mid-energy
+came back peaking at 63 instead of 90 and ending at 63 instead of
+33 on the worst of 30 seeds. The pool is now drawn with an equal
+share from each of four energy bands (cold, low, mid, hot); a band
+with fewer songs than its share gives up the leftover slots, which
+are filled by a uniform draw over the rest, so the pool still
+reaches its size. After the fix the same library peaks at 93 and
+ends at 33 on every seed, and a balanced library is unchanged (same
+arc fit). There is nothing new to configure: the bands are fixed,
+the pool cap setting is unchanged, and a pool under the cap is
+still taken whole. Mac spot check if he wants it: run the tests
+inside the unzipped experimental tree (`python3 -m unittest
+discover -s tests -q`), which prints only and changes nothing; do
+not run `./run.sh flow` on a real playlist to see it, that rebuilds
+the playlist. Still unproven on a Mac until a real Flow runs
+through it. Nothing else in this build changes: only flow.py, one
+new test file, and the docs were touched, no bridge, run.sh,
+cli.py, rediscover, shuffle, or installer file.
+
 EXPERIMENTAL 2026-11-29.1: Shuffle spreads albums apart, not just artists
 (not stable, not installed anywhere, on top of the v3.5 stable tree
 plus exp-2026-11-28.1). Flow got album spacing on 2026-11-27, but

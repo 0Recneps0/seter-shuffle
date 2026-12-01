@@ -7,6 +7,53 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-11-30 — EXPERIMENTAL: Flow's pool draw is stratified by energy, so the arc rises and falls even when hot or cold songs are rare (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-29.1 (719 tests).
+
+What changed, nothing else:
+- When more songs are eligible than `flow_pool_max`, `prepare_flow`
+  used to draw the pool uniform-random (`rng.sample` over the whole
+  eligible list). In a library that is mostly mid-energy songs, the
+  pool could hold too few hot or cold songs for the arc to work
+  with: measured here before the fix, a 10,000-song library that is
+  98% mid-energy (1% cold at energy 33, 1% hot at 93) came back
+  with the arc peaking at 63 instead of 90 and ending at 63
+  instead of 33 on the worst of 30 seeds (mean arc error 11.40,
+  only ~4 cold and ~4 hot picks per run). The pool is now drawn by
+  the new `draw_flow_pool` in flow.py, stratified across four fixed
+  energy bands ([5,40), [40,60), [60,80), [80,101]) with an equal
+  share each (pool_max // 4, the remainder to the lowest bands
+  first). A band with fewer songs than its share contributes all of
+  them, and the leftover slots are filled by a uniform draw over
+  the songs not yet picked, so the pool still reaches pool_max
+  whenever enough songs exist. With no cap (pool_max 0) or no more
+  songs than the cap, the whole list is returned in order, exactly
+  as before, and the draw stays rng-driven, so a seeded run replays
+  it exactly. The walk, the arc, the relative arc, and the AI
+  blending are untouched: only which songs reach the pool changes.
+- Tests: 728 pass (719 + 9 new in tests/test_flow_stratified_pool.py):
+  the draw's quotas on the skewed pool (all 100 cold and all 100 hot
+  songs in a 400-song pool, where a uniform draw holds ~4 of each),
+  shortfall redistribution (a band with 10 songs gives up 90 slots
+  and the pool still reaches 400), an empty band filling without
+  error, out-of-range energies landing in the edge bands, no-cap and
+  under-cap pools returned whole and in order, same-seed determinism,
+  and the end-to-end arc: the skewed library peaks at 93 and ends at
+  33 on every one of 30 seeds (mean arc error 8.54), a balanced
+  library is unchanged (same 8.54), and an all-mid library still
+  completes a full 50-song order. Two mutation checks on copies fail
+  the new tests (the prepare_flow call site reverted to `rng.sample`,
+  1 failure on the skewed arc test; the helper neutered to a uniform
+  draw, 4 failures).
+- Still unproven on a Mac: the draw change is exercised here against
+  fixture libraries, not a real library; the energies it bands on
+  are the same scores Flow already computes. Nothing about shuffle,
+  rediscover, dedupe, undo, restore, the daily run, or the bridge
+  changed.
+
 ## 2026-11-29 — EXPERIMENTAL: Shuffle spreads albums apart, not just artists (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
