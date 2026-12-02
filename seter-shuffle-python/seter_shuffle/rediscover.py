@@ -18,7 +18,7 @@ Rules (see the v2.6 header, reproduced here so this module stands alone):
       unplayed discount, separate played from unplayed);
       otherwise 1 + min(plays, 10) * 0.5
     boosts: favorited x3; rating 80+ (4-5 stars) x2; rating 1..40
-      (1-2 stars) x0.25; then divided by (1 + skips)
+      (1-2 stars) x0.25; then divided by (1 + skips / 2)
     forgotten: days since last play (or add) / stale_days, capped at 5x;
       no multiplier when no date exists.
 - VARIETY: at most `rediscover_max_per_artist` songs per artist, and
@@ -126,7 +126,16 @@ def rediscover_weight(track: Track, now: datetime, settings: Settings) -> float:
         weight *= 2.0
     elif 1 <= track.rating <= 40:
         weight *= 0.25
-    weight /= 1.0 + max(0, track.skipped_count)
+    # Half the old skip penalty (2026-12-01 experimental): one skip
+    # used to halve the weight (1 / (1 + skips)), a steep price for
+    # what is often an accidental tap or a mood skip, and it stacked
+    # against the favorited/rating boosts a song had already earned.
+    # Genuinely skip-heavy songs are already excluded by eligibility
+    # (3+ skips AND more skips than plays), so the divisor only has
+    # to rank the songs that survive that cut: 1 skip now costs a
+    # third of the weight instead of half, 2 skips cost half instead
+    # of two thirds, and the penalty still grows with every skip.
+    weight /= 1.0 + 0.5 * max(0, track.skipped_count)
     base = _base_date(track)
     if base is not None:
         stale_days = max(1, settings.stale_days)

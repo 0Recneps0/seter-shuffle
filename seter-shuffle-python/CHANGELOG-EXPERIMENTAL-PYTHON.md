@@ -7,6 +7,45 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-01 — EXPERIMENTAL: Rediscover's skip penalty is halved, so one skip no longer costs half a song's weight (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-30.1 (728 tests).
+
+What changed, nothing else:
+- Rediscover's weight used to divide by (1 + skips), so one skip
+  halved a song's weight and two skips cut it to a third, on top
+  of whatever favorited/rating boosts the song had earned. One
+  skip is often an accidental tap or a mood skip, and genuinely
+  skip-heavy songs are already excluded by eligibility (3+ skips
+  AND more skips than plays), so the divisor only has to rank the
+  songs that survive that cut. The divisor is now (1 + skips / 2):
+  one skip costs a third of the weight instead of half, two skips
+  cost half instead of two thirds, and the penalty still grows
+  with every skip, so the ranking by skip count is unchanged.
+  Measured here before the fix, in a 50/50 pool of never-skipped
+  vs skipped songs (all played 5 times, equally forgotten, 30
+  picks, 20 seeds): once-skipped songs took 207 of 600 picks
+  (34.5%), twice-skipped 167 of 600 (27.8%). After the fix the
+  same pools give 251 of 600 (41.8%, expected 40%) and 207 of
+  600 (34.5%, expected 33.3%). Eligibility, history, the artist
+  cap, the fill, and the final ordering are untouched, and a
+  favorited 4-5-star song skipped once now keeps 70.0 of its
+  weight instead of 52.5.
+- Tests: 734 pass (728 + 6 new in tests/test_rediscover_skip_divisor.py):
+  the exact divisor at 0/1/2/3/8 skips, the penalty still growing
+  with every skip, skip-heavy songs still excluded at weight 0.0,
+  the once- and twice-skipped pick shares, and the boosted-song
+  weight after one skip. One existing pin updated:
+  test_never_played_skips_still_divide now expects 1.0 / 2 x 5
+  (was 1.0 / 3 x 5). A mutation check on a copy (divisor reverted
+  to 1 + skips) fails 7 assertions in the new tests.
+- Still unproven on a Mac: the divisor change is exercised here
+  against fixture libraries, not a real library. Nothing about
+  shuffle, Flow, dedupe, undo, restore, the daily run, or the
+  bridge changed.
+
 ## 2026-11-30 — EXPERIMENTAL: Flow's pool draw is stratified by energy, so the arc rises and falls even when hot or cold songs are rare (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

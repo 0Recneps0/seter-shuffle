@@ -19,6 +19,33 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-01.1: Rediscover's skip penalty is halved, so one
+skip no longer costs half a song's weight (not stable, not installed
+anywhere, on top of the v3.5 stable tree plus exp-2026-11-30.1).
+Rediscover's weight used to divide by (1 + skips), so one skip halved a
+song's weight and two skips cut it to a third, on top of whatever
+favorited/rating boosts the song had earned. One skip is often an
+accidental tap or a mood skip, and genuinely skip-heavy songs are
+already excluded by eligibility (3+ skips AND more skips than plays),
+so the divisor only has to rank the songs that survive that cut. The
+divisor is now (1 + skips / 2): one skip costs a third of the weight
+instead of half, two skips cost half instead of two thirds, and the
+penalty still grows with every skip. Measured here before the fix, in a
+50/50 pool of never-skipped vs skipped songs (all played 5 times,
+equally forgotten, 30 picks, 20 seeds): once-skipped songs took 207 of
+600 picks (34.5%), twice-skipped 167 of 600 (27.8%). After the fix the
+same pools give 251 of 600 (41.8%) and 207 of 600 (34.5%). There is
+nothing new to configure: the divisor is fixed, eligibility is
+unchanged, and skip-heavy songs are still excluded. Mac spot check if
+he wants it: run the tests inside the unzipped experimental tree
+(`python3 -m unittest discover -s tests -q`), which prints only and
+changes nothing; do not run `./run.sh rediscover` on a real playlist to
+see it, that rebuilds the playlist. Still unproven on a Mac until a
+real Rediscover runs through it. Nothing else in this build changes:
+only rediscover.py, two test files (one new, one updated pin), and the
+docs were touched, no bridge, run.sh, cli.py, shuffle, flow, or
+installer file.
+
 EXPERIMENTAL 2026-11-30.1: Flow's pool draw is stratified by energy,
 so the arc rises and falls even when hot or cold songs are rare
 (not stable, not installed anywhere, on top of the v3.5 stable tree
