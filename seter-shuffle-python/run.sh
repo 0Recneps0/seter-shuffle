@@ -805,6 +805,25 @@ options_set_flow_pool_max() {
   return 1
 }
 
+# Effective Flow arc shape (arc/rise/fall/wave, default arc). This
+# is Settings.flow_shape: arc = the fixed 45..90..40 rise-then-fall,
+# rise = a steady 40..90 climb, fall = a steady 90..40 wind-down,
+# wave = two peaks (45..90..55..90..40). Anything unreadable or
+# unknown reads as arc, so a hand edit can never break Flow.
+options_flow_shape() {
+  local val
+  val="$(options_read_file flow-shape | tr '[:upper:]' '[:lower:]')"
+  case "$val" in
+    arc|rise|fall|wave) printf '%s' "$val"; return 0 ;;
+  esac
+  printf 'arc'
+}
+
+options_set_flow_shape() {
+  if options_write_file flow-shape "$1"; then export SETER_FLOW_SHAPE="$1"; return 0; fi
+  return 1
+}
+
 options_set_artist_spacing() {
   if options_write_file artist-spacing "$1"; then export SETER_ARTIST_SPACING="$1"; return 0; fi
   return 1
@@ -966,6 +985,11 @@ load_persisted_options() {
     OPTIONS_FLOW_POOL_MAX_ENV_SET=1
   else
     export SETER_FLOW_POOL_MAX="$(options_flow_pool_max)"
+  fi
+  if [ -n "${SETER_FLOW_SHAPE:-}" ]; then
+    OPTIONS_FLOW_SHAPE_ENV_SET=1
+  else
+    export SETER_FLOW_SHAPE="$(options_flow_shape)"
   fi
   if [ -n "${SETER_ARTIST_SPACING:-}" ]; then
     OPTIONS_ARTIST_SPACING_ENV_SET=1
@@ -2259,7 +2283,8 @@ menu_options() {
   local artist_spacing rediscover_size rediscover_max_per_artist
   local rediscover_cooldown rediscover_stale probe_age
   local new_val valid_rc env_note flow_source_note flow_target_note picked_lower
-  local blend_note mood_note size_note pool_note spacing_note
+  local next_shape
+  local blend_note mood_note size_note pool_note spacing_note shape_note
   local red_size_note red_max_note red_cool_note red_stale_note
   local feat_note dedupe_note
   while true; do
@@ -2271,6 +2296,7 @@ menu_options() {
     ai_mood_cost="$(options_ai_mood_cost)"
     flow_size="$(options_flow_size)"
     flow_pool="$(options_flow_pool_max)"
+    flow_shape="$(options_flow_shape)"
     flow_source="$(options_flow_source)"
     if [ "$flow_source" = "library" ]; then
       flow_source="Whole library"
@@ -2298,6 +2324,7 @@ menu_options() {
     mood_note="$(options_env_note SETER_AI_MOOD_COST OPTIONS_AI_MOOD_COST_ENV_SET)"
     size_note="$(options_env_note SETER_FLOW_SIZE OPTIONS_FLOW_SIZE_ENV_SET)"
     pool_note="$(options_env_note SETER_FLOW_POOL_MAX OPTIONS_FLOW_POOL_MAX_ENV_SET)"
+    shape_note="$(options_env_note SETER_FLOW_SHAPE OPTIONS_FLOW_SHAPE_ENV_SET)"
     spacing_note="$(options_env_note SETER_ARTIST_SPACING OPTIONS_ARTIST_SPACING_ENV_SET)"
     red_size_note="$(options_env_note SETER_REDISCOVER_SIZE OPTIONS_REDISCOVER_SIZE_ENV_SET)"
     red_max_note="$(options_env_note SETER_REDISCOVER_MAX_PER_ARTIST OPTIONS_REDISCOVER_MAX_PER_ARTIST_ENV_SET)"
@@ -2312,6 +2339,7 @@ menu_options() {
     printf '  AI mood cost: %s%s%s (0-10, 0 = moods do not steer Flow)%s\n' "${C_CYAN:-}" "$ai_mood_cost" "${C_RESET:-}" "$mood_note"
     printf '  Flow size: %s%s%s songs (10-200)%s\n' "${C_CYAN:-}" "$flow_size" "${C_RESET:-}" "$size_note"
     printf '  Flow pool: %s%s%s songs (0-1000, 0 = no cap)%s\n' "${C_CYAN:-}" "$flow_pool" "${C_RESET:-}" "$pool_note"
+    printf '  Flow shape: %s%s%s (arc/rise/fall/wave)%s\n' "${C_CYAN:-}" "$flow_shape" "${C_RESET:-}" "$shape_note"
     printf '  Flow source: %s%s\n' "$flow_source" "$flow_source_note"
     printf '  Flow target: %s%s\n' "$flow_target" "$flow_target_note"
     printf '%s\n' "${C_BOLD:-}  Shuffle${C_RESET:-}"
@@ -2343,6 +2371,7 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  14) Set stale after (7-365 days)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  15) Set probe max age (0-40 hours)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  16) Toggle dedupe match (song/id)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  17) Cycle Flow shape (arc/rise/fall/wave)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
     printf 'Choice: '
     read -r choice || return 0
@@ -2470,6 +2499,23 @@ menu_options() {
           options_set_dedupe_match id && echo "Dedupe match is now id (same track ID only)."
         else
           options_set_dedupe_match song && echo "Dedupe match is now song (same artist + title)."
+        fi
+        ;;
+      17)
+        if [ -n "${OPTIONS_FLOW_SHAPE_ENV_SET:-}" ]; then
+          echo "Flow shape is set by SETER_FLOW_SHAPE=$SETER_FLOW_SHAPE in the environment; unset it to use the menu setting."
+        else
+          case "$(options_flow_shape)" in
+            arc) next_shape=rise ;;
+            rise) next_shape=fall ;;
+            fall) next_shape=wave ;;
+            *) next_shape=arc ;;
+          esac
+          if options_set_flow_shape "$next_shape"; then
+            echo "Flow shape is now $next_shape."
+          else
+            echo "could not save Flow shape; unchanged."
+          fi
         fi
         ;;
       0|q|quit)

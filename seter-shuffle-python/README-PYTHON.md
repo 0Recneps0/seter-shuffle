@@ -19,6 +19,40 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-02.1: Flow arc shapes, so Flow can climb,
+wind down, or peak twice instead of only rising then falling
+(not stable, not installed anywhere, on top of the v3.5 stable
+tree plus exp-2026-12-01.1). Flow used to aim at one fixed arc
+(45..90..40, rising for the first two thirds, then falling). It
+now takes a shape: arc (the original, still the default), rise (a
+steady 40..90 climb, for getting going), fall (a steady 90..40
+wind-down, for evenings), or wave (two peaks, 45..90..55..90..40).
+Pick it in the menu (Options choice 17 cycles arc, rise, fall,
+wave and saves it in the flow-shape file), with `--flow-shape
+rise`, or with SETER_FLOW_SHAPE=rise; the flag wins over env,
+env wins over the file, and anything unknown reads as arc, so a
+bad setting can never break Flow. The direction penalty, the
+stranded-song rule, the relative arc rescale, the stratified
+pool, and the AI blending all follow the chosen shape's targets,
+because they all read the same target function. Measured here on
+a graded pool (energies 40..90 in steps of 5): the rise order
+climbs 40, 45, 50, 55, 65, 70, 75, 80, 90, the fall order
+descends 90, 85, 80, 75, 65, 60, 55, 50, 40, and the wave order
+peaks twice (45, 65, 90, 75, 55, 70, 85, 60, 40). End to end on a
+30-track banded library (10 cold at 33, 10 mid at 63, 10 hot at
+93): rise starts at 33 and ends at 93, fall starts at 93 and
+ends at 33, and each shape tracks its own targets better than
+the other shapes' targets. The default arc is unchanged: the old
+arc pins (45 at slot 1 of 9, 90 at slot 6, 40 at slot 9) still
+hold, and a run with no shape set is identical to an arc run.
+Mac spot check if he wants it: Options 17 to rise, then
+`./run.sh flowPreview` and watch the energies climb instead of
+rise-then-fall; nothing is applied by the preview. Still
+unproven on a Mac until a real Flow runs through it. Nothing
+else in this build changes: only flow.py, settings.py, cli.py,
+run.sh, three test files (one new, two updated), and the docs
+were touched, no bridge, rediscover, shuffle, or installer file.
+
 EXPERIMENTAL 2026-12-01.1: Rediscover's skip penalty is halved, so one
 skip no longer costs half a song's weight (not stable, not installed
 anywhere, on top of the v3.5 stable tree plus exp-2026-11-30.1).
@@ -209,9 +243,11 @@ EXPERIMENTAL 2026-11-20.6: full Options page + colored menu banner
 (not stable, not installed anywhere, on top of the 2026-11-20.5
 experimental staging). The Options submenu (menu choice 8) now
 lists everything he might want to change, grouped with current
-values, 16 entries, 0 back: AI tagging, AI blend (0.0-1.0,
+values, 17 entries, 0 back: AI tagging, AI blend (0.0-1.0,
 default 0.6), AI mood cost (0-10, default 4), Flow size (10-200
 songs, default 50), Flow pool (0-1000, default 400, 0 = no cap),
+Flow shape (arc/rise/fall/wave, default arc, entry 17 cycles
+them),
 Flow source and target playlists (now entries 6 and 7), artist
 spacing (1-5, default 2), split collabs, "feat." counts as same
 artist (default on), Rediscover size (5-500, default 30), max per
@@ -1101,7 +1137,7 @@ SETER_PYTHON=/opt/homebrew/bin/python3 ./run.sh flowPreview
 
 Defaults match v2.6 plus the experimental Flow settings. Override them
 on the core command line, for example `--flow-size 30`,
-`--artist-spacing 1`, `--rediscover-min 30`, `--max-per-artist 2`,
+`--flow-shape rise`, `--artist-spacing 1`, `--rediscover-min 30`,
 `--cooldown-days 14`, `--stale-days 60`. The runner uses defaults;
 edit `run.sh` if you want different ones baked in.
 

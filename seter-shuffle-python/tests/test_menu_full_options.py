@@ -54,7 +54,7 @@ Design, so the tests pin the right contract:
   * Banner (run.sh only, menu only): Spencer's own ASCII art —
     his "SeTeR" block in bold cyan, his "SHUFFLE" block in bold
     italic magenta (italic escape \\033[3m, closed with \\033[23m),
-    then a dim "v3.0.11 experimental" line. The printf lines were
+    then a dim "v3.5" line. The printf lines were
     generated from his files, never retyped. Colors exist only
     when stdout is a terminal; piped/test output stays
     byte-identical (no escape bytes anywhere). Subcommand and log
@@ -121,6 +121,8 @@ FULL_FUNCS = [
     "options_ai_mood_cost",
     "options_flow_size",
     "options_flow_pool_max",
+    "options_flow_shape",
+    "options_set_flow_shape",
     "options_artist_spacing",
     "options_rediscover_size",
     "options_rediscover_max_per_artist",
@@ -356,6 +358,29 @@ class FullOptionsDefaultsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("[song]", out)
 
+    def test_flow_shape_default_arc_and_file_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                _getter("options_flow_shape"), "", tmp
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("[arc]", out)
+            for shape in ("rise", "fall", "wave", "RISE"):
+                (tmp / "flow-shape").write_text(shape + "\n", encoding="utf-8")
+                out, _, rc = _run_full_script(
+                    _getter("options_flow_shape"), "", tmp
+                )
+                self.assertEqual(rc, 0)
+                self.assertIn(f"[{shape.lower()}]", out, shape)
+            for garbage in ("sideways", "", "arc2"):
+                (tmp / "flow-shape").write_text(garbage + "\n", encoding="utf-8")
+                out, _, rc = _run_full_script(
+                    _getter("options_flow_shape"), "", tmp
+                )
+                self.assertEqual(rc, 0)
+                self.assertIn("[arc]", out, garbage)
+
 
 class FullOptionsPersistTests(unittest.TestCase):
     def test_setters_write_files_and_keep_env_in_step(self):
@@ -363,19 +388,23 @@ class FullOptionsPersistTests(unittest.TestCase):
             tmp = Path(tmp)
             out, err, rc = _run_full_script(
                 'options_set_flow_size 120\n'
+                'options_set_flow_shape rise\n'
                 'options_set_ai_blend 0.75\n'
                 'options_set_featuring 0\n'
                 'options_set_dedupe_match id\n'
-                'printf "ENV=[%s|%s|%s] VAR=[%s]\\n" '
-                '"$SETER_FLOW_SIZE" "$SETER_AI_BLEND" '
+                'printf "ENV=[%s|%s|%s|%s] VAR=[%s]\\n" '
+                '"$SETER_FLOW_SIZE" "$SETER_FLOW_SHAPE" "$SETER_AI_BLEND" '
                 '"$SETER_FEATURING_SAME_ARTIST" "$DEDUPE_MATCH"\n',
                 "",
                 tmp,
             )
             self.assertEqual(rc, 0, err)
-            self.assertIn("ENV=[120|0.75|0] VAR=[id]", out)
+            self.assertIn("ENV=[120|rise|0.75|0] VAR=[id]", out)
             self.assertEqual(
                 (tmp / "flow-size").read_text(encoding="utf-8"), "120\n"
+            )
+            self.assertEqual(
+                (tmp / "flow-shape").read_text(encoding="utf-8"), "rise\n"
             )
             self.assertEqual(
                 (tmp / "ai-blend").read_text(encoding="utf-8"), "0.75\n"
@@ -444,9 +473,35 @@ class FullOptionsPersistTests(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             self.assertIn("ENV=[75|0.9] MARK=[1|1]", out)
 
+    def test_loader_exports_flow_shape_from_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "flow-shape").write_text("wave\n", encoding="utf-8")
+            out, err, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SHAPE" "${OPTIONS_FLOW_SHAPE_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("ENV=[wave] MARK=[unset]", out)
+            # Env wins over the file and records its marker.
+            (tmp / "flow-shape").write_text("fall\n", encoding="utf-8")
+            out, _, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SHAPE" "${OPTIONS_FLOW_SHAPE_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+                extra_env={"SETER_FLOW_SHAPE": "rise"},
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("ENV=[rise] MARK=[1]", out)
+
 
 class MenuFullOptionsTests(unittest.TestCase):
-    def test_submenu_shows_all_sixteen_choices_grouped(self):
+    def test_submenu_shows_all_seventeen_choices_grouped(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, err, rc = _run_full_script("menu_options\n", "0\n", Path(tmp))
             self.assertEqual(rc, 0, err)
@@ -469,6 +524,7 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "14) Set stale after (7-365 days)",
                 "15) Set probe max age (0-40 hours)",
                 "16) Toggle dedupe match (song/id)",
+                "17) Cycle Flow shape (arc/rise/fall/wave)",
                 "0) Back",
             ):
                 self.assertIn(label, out)
@@ -478,6 +534,7 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "AI mood cost: 4 (0-10",
                 "Flow size: 50 songs (10-200)",
                 "Flow pool: 400 songs (0-1000, 0 = no cap)",
+                "Flow shape: arc (arc/rise/fall/wave)",
                 "Flow source: Whole library",
                 "Flow target: SeTeR Flow",
                 "Artist spacing: 2 (1-5",
@@ -586,17 +643,36 @@ class MenuFullOptionsTests(unittest.TestCase):
                 (tmp / "dedupe-match").read_text(encoding="utf-8"), "song\n"
             )
 
+    def test_submenu_cycles_flow_shape_at_17(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                "menu_options\n",
+                "17\n17\n17\n17\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("Flow shape is now rise.", out)
+            self.assertIn("Flow shape is now fall.", out)
+            self.assertIn("Flow shape is now wave.", out)
+            self.assertIn("Flow shape is now arc.", out)
+            self.assertIn("Flow shape: wave", out)
+            self.assertEqual(
+                (tmp / "flow-shape").read_text(encoding="utf-8"), "arc\n"
+            )
+
     def test_submenu_env_override_refuses_new_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, err, rc = _run_full_script(
                 "load_persisted_options\nmenu_options\n",
-                "4\n2\n10\n16\n0\n",
+                "4\n2\n10\n16\n17\n0\n",
                 Path(tmp),
                 extra_env={
                     "SETER_FLOW_SIZE": "75",
                     "SETER_AI_BLEND": "0.9",
                     "SETER_FEATURING_SAME_ARTIST": "0",
                     "SETER_DEDUPE_MATCH": "id",
+                    "SETER_FLOW_SHAPE": "fall",
                 },
             )
             self.assertEqual(rc, 0, err)
@@ -606,15 +682,18 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "SETER_FEATURING_SAME_ARTIST=0 in the environment", out
             )
             self.assertIn("SETER_DEDUPE_MATCH=id in the environment", out)
+            self.assertIn("SETER_FLOW_SHAPE=fall in the environment", out)
             self.assertNotIn("Flow size is now", out)
             self.assertNotIn("AI blend is now", out)
             self.assertNotIn("counts as same artist is now", out)
             self.assertNotIn("Dedupe match is now", out)
+            self.assertNotIn("Flow shape is now", out)
             for name in (
                 "flow-size",
                 "ai-blend",
                 "featuring-same-artist",
                 "dedupe-match",
+                "flow-shape",
             ):
                 self.assertFalse((Path(tmp) / name).exists())
 
@@ -653,6 +732,7 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_ARTIST_SPACING": "4",
                 "SETER_FLOW_SIZE": "120",
                 "SETER_FLOW_POOL_MAX": "0",
+                "SETER_FLOW_SHAPE": "fall",
                 "SETER_REDISCOVER_SIZE": "45",
                 "SETER_REDISCOVER_STALE_DAYS": "90",
                 "SETER_REDISCOVER_MAX_PER_ARTIST": "1",
@@ -665,6 +745,7 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.artist_spacing, 4)
         self.assertEqual(settings.flow_size, 120)
         self.assertEqual(settings.flow_pool_max, 0)
+        self.assertEqual(settings.flow_shape, "fall")
         self.assertEqual(settings.rediscover_min, 45)
         self.assertEqual(settings.stale_days, 90)
         self.assertEqual(settings.rediscover_max_per_artist, 1)
@@ -680,6 +761,7 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_ARTIST_SPACING": "abc",
                 "SETER_FLOW_SIZE": "12.5",
                 "SETER_FLOW_POOL_MAX": "",
+                "SETER_FLOW_SHAPE": "sideways",
                 "SETER_REDISCOVER_SIZE": "many",
                 "SETER_AI_BLEND": "high",
                 "SETER_AI_MOOD_COST": "loud",
@@ -689,6 +771,7 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.artist_spacing, base.artist_spacing)
         self.assertEqual(settings.flow_size, base.flow_size)
         self.assertEqual(settings.flow_pool_max, base.flow_pool_max)
+        self.assertEqual(settings.flow_shape, base.flow_shape)
         self.assertEqual(settings.rediscover_min, base.rediscover_min)
         self.assertEqual(settings.ai_blend, base.ai_blend)
         self.assertEqual(settings.ai_mood_cost, base.ai_mood_cost)
@@ -719,18 +802,21 @@ class CliSettingsEnvTests(unittest.TestCase):
             [
                 "flow", "--library", "x",
                 "--flow-size", "42",
+                "--flow-shape", "wave",
                 "--artist-spacing", "1",
                 "--ai-blend", "0.1",
                 "--no-featuring-same-artist",
             ],
             {
                 "SETER_FLOW_SIZE": "120",
+                "SETER_FLOW_SHAPE": "rise",
                 "SETER_ARTIST_SPACING": "4",
                 "SETER_AI_BLEND": "0.9",
                 "SETER_FEATURING_SAME_ARTIST": "1",
             },
         )
         self.assertEqual(settings.flow_size, 42)
+        self.assertEqual(settings.flow_shape, "wave")
         self.assertEqual(settings.artist_spacing, 1)
         self.assertEqual(settings.ai_blend, 0.1)
         self.assertFalse(settings.featuring_is_same_artist)
@@ -796,7 +882,7 @@ class BannerColorTests(unittest.TestCase):
             self.assertIn("▄█▀▀▀█▄█████▀", out)
             self.assertIn("█▀█████▀▄████▄", out)
             self.assertNotIn("S H U F F L E", out)
-            self.assertIn("v3.0.11 experimental", out)
+            self.assertIn("v3.5", out)
 
     def test_banner_italic_escape_when_colors_set(self):
         colors = (
@@ -866,6 +952,7 @@ class FullOptionsWiringTests(unittest.TestCase):
             "SETER_AI_MOOD_COST",
             "SETER_FLOW_SIZE",
             "SETER_FLOW_POOL_MAX",
+            "SETER_FLOW_SHAPE",
             "SETER_ARTIST_SPACING",
             "SETER_REDISCOVER_SIZE",
             "SETER_REDISCOVER_MAX_PER_ARTIST",
@@ -878,6 +965,7 @@ class FullOptionsWiringTests(unittest.TestCase):
         for marker in (
             "OPTIONS_AI_BLEND_ENV_SET",
             "OPTIONS_FLOW_SIZE_ENV_SET",
+            "OPTIONS_FLOW_SHAPE_ENV_SET",
             "OPTIONS_FEATURING_ENV_SET",
             "OPTIONS_DEDUPE_ENV_SET",
         ):

@@ -34,6 +34,11 @@ class Settings:
     # Flow (experimental AppleScript build)
     flow_size: int = 50
     flow_pool_max: int = 400  # 0 = no pool cap
+    # Flow arc shape (2026-12-02 experimental): arc, rise, fall, wave.
+    # arc is the original 45..90..40 rise-then-fall; rise climbs
+    # steadily 40..90; fall winds down steadily 90..40; wave runs
+    # two peaks. Anything unknown reads as arc (see normalize_flow_shape).
+    flow_shape: str = "arc"
     # Preview display
     preview_show: int = 25
     # AI tagging for Flow (optional; see ai_tags.py). Off by default: the

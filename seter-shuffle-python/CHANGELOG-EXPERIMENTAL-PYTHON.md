@@ -7,6 +7,62 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-02 — EXPERIMENTAL: Flow arc shapes, so Flow can climb, wind down, or peak twice instead of only rising then falling (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-01.1 (734 tests).
+
+What changed, nothing else:
+- Flow used to aim at one fixed arc (45..90..40, rising for the
+  first two thirds, then falling). It now takes a shape:
+  `flow_shape` in Settings (default "arc"), `--flow-shape` on the
+  CLI, `SETER_FLOW_SHAPE` in the environment, and menu Options
+  choice 17, which cycles arc, rise, fall, wave and saves the
+  pick in the `flow-shape` file under the settings dir (run.sh
+  `options_flow_shape` / `options_set_flow_shape`, loaded by
+  `load_persisted_options` like the other settings, env wins
+  over the file). The shapes: arc is the original 45..90..40;
+  rise is a steady 40..90 climb; fall is a steady 90..40
+  wind-down; wave runs two peaks, 45..90..55..90..40. The
+  direction penalty, the stranded-song rule, the relative arc
+  rescale, and the AI blending all follow the chosen shape's
+  targets, because they all read the same `flow_target_energy`
+  (now `flow_target_energy(position, total, shape)`; the new
+  `normalize_flow_shape` maps anything unknown to arc, so a bad
+  setting can never break Flow). The default arc is unchanged:
+  the old pins (45 at slot 1 of 9, 90 at slot 6, 40 at slot 9)
+  still hold, and a run with no shape set produces exactly the
+  arc order.
+- Measured here on a graded pool (energies 40..90 in steps of 5,
+  one song per step, total 9): the rise order climbs
+  40, 45, 50, 55, 65, 70, 75, 80, 90; the fall order descends
+  90, 85, 80, 75, 65, 60, 55, 50, 40; the wave order peaks twice
+  (45, 65, 90, 75, 55, 70, 85, 60, 40). End to end on a 30-track
+  banded library (10 cold at energy 33, 10 mid at 63, 10 hot at
+  93, flow_size 12): rise starts at 33 and ends at 93, fall
+  starts at 93 and ends at 33, wave starts at 33, holds a 93,
+  and ends at 33, and each shape tracks its own targets better
+  than the other shapes' targets.
+- Tests: 763 pass (734 + 29 new: 26 in
+  tests/test_flow_shapes.py, 3 in tests/test_menu_full_options.py):
+  the exact targets for all four shapes, the single-song 50.0
+  for every shape, unknown shapes reading as arc (including
+  case-insensitive " RISE "), the walk direction each shape
+  implies, the rescaled targets following the shape, the graded
+  pool orders above, the banded-library end-to-end runs, the
+  CLI flag / env / flag-wins-over-env / garbage-env rules, the
+  run.sh getter/setter/loader/menu cycle (choice 17 cycles
+  arc, rise, fall, wave and back to arc, and refuses when the
+  env is set), and the Options page now showing all seventeen
+  choices with the Flow shape line. A mutation check on a copy
+  (shape forced to arc inside flow_target_energy) fails 11 of
+  the 26 new shape tests.
+- Still unproven on a Mac: the shapes are exercised here
+  against fixture libraries, not a real library. Nothing about
+  shuffle, Rediscover, dedupe, undo, restore, the daily run, or
+  the bridge changed.
+
 ## 2026-12-01 — EXPERIMENTAL: Rediscover's skip penalty is halved, so one skip no longer costs half a song's weight (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

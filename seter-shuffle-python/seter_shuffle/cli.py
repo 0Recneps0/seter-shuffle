@@ -50,6 +50,8 @@ Common options:
   --order-txt PATH     write one persistent ID per line (bridge input)
   --seed N             replayable randomness (default: OS randomness)
   --size N             cap the output (shuffle / flow)
+  --flow-shape SHAPE   Flow arc shape: arc, rise, fall, wave
+                       (default arc; SETER_FLOW_SHAPE also sets it)
   --playlist NAME      playlist name recorded in --out (cosmetic here;
                        the bridge is what actually targets a playlist)
   --history PATH       Rediscover cooldown history (read-only for picks)
@@ -79,7 +81,7 @@ from .ai_tags import (
     selftest,
 )
 from .audit import audit_library, format_audit
-from .flow import flow_arc_summary, prepare_flow
+from .flow import FLOW_SHAPES, flow_arc_summary, normalize_flow_shape, prepare_flow
 from .manifest import write_library_manifest
 from .rediscover import (
     load_rediscover_history,
@@ -133,6 +135,12 @@ def _add_settings(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--artist-spacing", type=int, default=None)
     parser.add_argument("--flow-size", type=int, default=None)
     parser.add_argument("--flow-pool-max", type=int, default=None)
+    parser.add_argument(
+        "--flow-shape", choices=list(FLOW_SHAPES), default=None,
+        help="Flow arc shape: arc (45..90..40 rise then fall), rise "
+        "(steady 40..90 climb), fall (steady 90..40 wind-down), wave "
+        "(two peaks); default arc; SETER_FLOW_SHAPE also sets it",
+    )
     parser.add_argument("--rediscover-min", type=int, default=None)
     parser.add_argument("--rediscover-max", type=int, default=None)
     parser.add_argument("--stale-days", type=int, default=None)
@@ -200,6 +208,12 @@ def _env_float(name: str, lo: float, hi: float, default: float) -> float:
     return max(lo, min(hi, value))
 
 
+def _env_shape(name: str, default: str) -> str:
+    """A Flow shape from the environment: garbage reads as the default."""
+    raw = os.environ.get(name, "").strip().lower()
+    return raw if raw in FLOW_SHAPES else default
+
+
 def _settings_from(args: argparse.Namespace) -> Settings:
     base = Settings()
     overrides: dict[str, Any] = {}
@@ -225,6 +239,11 @@ def _settings_from(args: argparse.Namespace) -> Settings:
             args.flow_pool_max
             if getattr(args, "flow_pool_max", None) is not None
             else _env_int("SETER_FLOW_POOL_MAX", 0, 1000, base.flow_pool_max)
+        ),
+        "flow_shape": (
+            args.flow_shape
+            if getattr(args, "flow_shape", None) is not None
+            else _env_shape("SETER_FLOW_SHAPE", base.flow_shape)
         ),
         "rediscover_min": (
             args.rediscover_min

@@ -429,10 +429,54 @@ def flow_energy(track: Track, now: datetime | None = None) -> int:
     return max(5, min(100, energy))
 
 
-def flow_target_energy(position: int, total: int) -> float:
-    """Wave-arc target at 1-based `position` of `total` (45..90..40)."""
+# Flow arc shapes (2026-12-02 experimental): the energy path the
+# walk aims at. arc is the original fixed 45..90..40 rise-then-fall;
+# rise climbs steadily 40..90, fall winds down steadily 90..40, and
+# wave runs two peaks (45..90..55..90..40). Anything unknown reads
+# as arc, so a bad setting can never break Flow.
+FLOW_SHAPES: tuple[str, ...] = ("arc", "rise", "fall", "wave")
+
+
+def normalize_flow_shape(shape: str | None) -> str:
+    """A Flow shape name, lowercased; anything unknown reads as arc."""
+    if shape is None:
+        return "arc"
+    cleaned = str(shape).strip().lower()
+    return cleaned if cleaned in FLOW_SHAPES else "arc"
+
+
+# Keyframes for the wave shape: (fraction through the list, target).
+_WAVE_KEYFRAMES: tuple[tuple[float, float], ...] = (
+    (0.0, 45.0),
+    (0.25, 90.0),
+    (0.5, 55.0),
+    (0.75, 90.0),
+    (1.0, 40.0),
+)
+
+
+def flow_target_energy(position: int, total: int, shape: str = "arc") -> float:
+    """Arc target at 1-based `position` of `total`, for a shape.
+
+    arc (the default, unchanged): 45..90..40, rising for the first
+    two thirds, then falling. rise: a steady 40..90 climb. fall: a
+    steady 90..40 wind-down. wave: two peaks, 45..90..55..90..40.
+    """
     if total <= 1:
         return 50.0
+    shape = normalize_flow_shape(shape)
+    if shape == "rise":
+        return 40.0 + 50.0 * (position - 1) / (total - 1)
+    if shape == "fall":
+        return 90.0 - 50.0 * (position - 1) / (total - 1)
+    if shape == "wave":
+        frac = (position - 1) / (total - 1)
+        for (f0, e0), (f1, e1) in zip(_WAVE_KEYFRAMES, _WAVE_KEYFRAMES[1:]):
+            if f0 <= frac <= f1:
+                if f1 == f0:
+                    return e1
+                return e0 + (e1 - e0) * (frac - f0) / (f1 - f0)
+        return 40.0
     rise_end = (total * 2) // 3
     rise_end = max(2, min(total, rise_end))
     if position <= rise_end:
@@ -467,24 +511,26 @@ def flow_arc_summary(energies: Sequence[int]) -> str | None:
 
 
 def _arc_target(
-    position: int, total: int, arc_lo: int | None, arc_hi: int | None
+    position: int, total: int, arc_lo: int | None, arc_hi: int | None,
+    shape: str = "arc",
 ) -> float:
     """Arc target at a position, optionally rescaled to [arc_lo, arc_hi].
 
-    The fixed arc runs 40..90 (end..peak), so rescaling is
-    lo + (fixed - 40) / 50 * (hi - lo): the fixed start (45) lands
-    near the pool floor, the fixed peak (90) lands on the pool max,
-    and the fixed end (40) lands on the pool floor. A missing bound
-    or a range under 10 keeps the fixed target unchanged.
+    Every shape's fixed targets run inside 40..90, so the rescale
+    is lo + (fixed - 40) / 50 * (hi - lo) for any shape: the fixed
+    start lands near the pool floor, the fixed peak lands on the
+    pool max, and the fixed end lands on the pool floor. A missing
+    bound or a range under 10 keeps the fixed target unchanged.
     """
-    fixed = flow_target_energy(position, total)
+    fixed = flow_target_energy(position, total, shape)
     if arc_lo is None or arc_hi is None or arc_hi - arc_lo < 10:
         return fixed
     return arc_lo + (fixed - 40.0) / 50.0 * (arc_hi - arc_lo)
 
 
 def _arc_direction(
-    position: int, total: int, arc_lo: int | None, arc_hi: int | None
+    position: int, total: int, arc_lo: int | None, arc_hi: int | None,
+    shape: str = "arc",
 ) -> int:
     """Arc direction at a 1-based position: +1 rising, -1 falling, 0 flat.
 
@@ -497,10 +543,10 @@ def _arc_direction(
     """
     if total <= 1:
         return 0
-    current = _arc_target(position, total, arc_lo, arc_hi)
+    current = _arc_target(position, total, arc_lo, arc_hi, shape)
     if position < total:
         # Direction of travel out of this slot: toward the next target.
-        nxt = _arc_target(position + 1, total, arc_lo, arc_hi)
+        nxt = _arc_target(position + 1, total, arc_lo, arc_hi, shape)
         if nxt > current:
             return 1
         if nxt < current:
@@ -508,7 +554,7 @@ def _arc_direction(
         return 0
     # Last slot: no next target, so the direction is the direction of
     # arrival: the current target compared with the previous one.
-    prev = _arc_target(position - 1, total, arc_lo, arc_hi)
+    prev = _arc_target(position - 1, total, arc_lo, arc_hi, shape)
     if current > prev:
         return 1
     if current < prev:
@@ -555,6 +601,7 @@ def flow_order(
     moods: list[str | None] | None = None,
     mood_weight: int = 0,
     album_keys: list[str] | None = None,
+    shape: str = "arc",
 ) -> list[int]:
     """Greedy Flow order as pool indices.
 
@@ -564,7 +611,9 @@ def flow_order(
     deterministic instead of silently returning library order.
     With arc_lo/arc_hi, the arc targets are rescaled into that
     range (see _arc_target); without them, the fixed 45..90..40
-    arc is used exactly as before. A candidate on the wrong side
+    arc is used exactly as before. `shape` picks the energy path
+    the walk aims at (arc, rise, fall, wave; see
+    flow_target_energy); anything unknown reads as arc. A candidate on the wrong side
     of the target for the arc's direction at that position (above
     it while rising, below it while falling) costs an extra
     _DIRECTION_PENALTY, so near-ties resolve toward a smoother
@@ -584,6 +633,7 @@ def flow_order(
     total = min(total, n)
     if total <= 0:
         return []
+    shape = normalize_flow_shape(shape)
     familiarity = familiarity if familiarity is not None else [0] * n
     album_keys = album_keys if album_keys is not None else [""] * n
     used = [False] * n
@@ -595,14 +645,14 @@ def flow_order(
     prev_energy: int | None = None
     prev_mood: str | None = None
     for position in range(1, total + 1):
-        target = _arc_target(position, total, arc_lo, arc_hi)
-        direction = _arc_direction(position, total, arc_lo, arc_hi)
+        target = _arc_target(position, total, arc_lo, arc_hi, shape)
+        direction = _arc_direction(position, total, arc_lo, arc_hi, shape)
         # Stranded songs for this slot: unused songs whose best fit
         # among the later targets is bad and clearly worse than
         # their fit here. With no later slots there is nothing to
         # strand against, so the set stays empty at the last slot.
         later_targets = [
-            _arc_target(p, total, arc_lo, arc_hi)
+            _arc_target(p, total, arc_lo, arc_hi, shape)
             for p in range(position + 1, total + 1)
         ]
         stranded: set[int] = set()
@@ -858,6 +908,7 @@ def prepare_flow(
         moods=pool_moods,
         mood_weight=settings.ai_mood_cost,
         album_keys=pool_albums,
+        shape=settings.flow_shape,
     )
     ordered = [eligible[pool[i]] for i in order]
     ordered_energies = [pool_energies[i] for i in order]
