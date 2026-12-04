@@ -1,5 +1,5 @@
 """Tests for the v3.0.11 exp 2026-11-20.6 Options page: the submenu
-now lists everything Spencer might want to change (16 entries,
+now lists everything Spencer might want to change (18 entries,
 grouped), and run.sh got a colored ASCII banner for the main menu.
 
 Design, so the tests pin the right contract:
@@ -32,6 +32,10 @@ Design, so the tests pin the right contract:
       15 Probe max age (already existed)
       16 Dedupe match, song/id toggle, default song
          (SETER_DEDUPE_MATCH, dedupe-match holding "song" or "id")
+      17 Flow shape (arc/rise/fall/wave cycle, default arc,
+         SETER_FLOW_SHAPE, flow-shape)
+      18 Flow skip recent, 0-90 days, default 0 = off
+         (SETER_FLOW_SKIP_RECENT_DAYS, flow-skip-recent-days)
     All files live under the settings dir (same dir as
     ai-enabled). An env var already set wins over the file, and
     the menu says so instead of pretending a change took effect.
@@ -123,6 +127,8 @@ FULL_FUNCS = [
     "options_flow_pool_max",
     "options_flow_shape",
     "options_set_flow_shape",
+    "options_flow_skip_recent_days",
+    "options_set_flow_skip_recent_days",
     "options_artist_spacing",
     "options_rediscover_size",
     "options_rediscover_max_per_artist",
@@ -203,6 +209,7 @@ NUMERIC = [
     ("options_ai_mood_cost", "ai-mood-cost", "4"),
     ("options_flow_size", "flow-size", "50"),
     ("options_flow_pool_max", "flow-pool-max", "400"),
+    ("options_flow_skip_recent_days", "flow-skip-recent-days", "0"),
     ("options_artist_spacing", "artist-spacing", "2"),
     ("options_rediscover_size", "rediscover-size", "30"),
     ("options_rediscover_max_per_artist", "rediscover-max-per-artist", "3"),
@@ -216,6 +223,7 @@ CLAMPS = [
     ("options_ai_mood_cost", "ai-mood-cost", 0, 10),
     ("options_flow_size", "flow-size", 10, 200),
     ("options_flow_pool_max", "flow-pool-max", 0, 1000),
+    ("options_flow_skip_recent_days", "flow-skip-recent-days", 0, 90),
     ("options_artist_spacing", "artist-spacing", 1, 5),
     ("options_rediscover_size", "rediscover-size", 5, 500),
     ("options_rediscover_max_per_artist", "rediscover-max-per-artist", 0, 10),
@@ -246,6 +254,7 @@ class FullOptionsDefaultsTests(unittest.TestCase):
                 "ai-mood-cost": "7",
                 "flow-size": "120",
                 "flow-pool-max": "0",
+                "flow-skip-recent-days": "7",
                 "artist-spacing": "1",
                 "rediscover-size": "45",
                 "rediscover-max-per-artist": "0",
@@ -499,9 +508,37 @@ class FullOptionsPersistTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("ENV=[rise] MARK=[1]", out)
 
+    def test_loader_exports_flow_skip_recent_days_from_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "flow-skip-recent-days").write_text("7\n", encoding="utf-8")
+            out, err, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SKIP_RECENT_DAYS" '
+                '"${OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("ENV=[7] MARK=[unset]", out)
+            # Env wins over the file and records its marker.
+            (tmp / "flow-skip-recent-days").write_text("3\n", encoding="utf-8")
+            out, _, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SKIP_RECENT_DAYS" '
+                '"${OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+                extra_env={"SETER_FLOW_SKIP_RECENT_DAYS": "14"},
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("ENV=[14] MARK=[1]", out)
+
 
 class MenuFullOptionsTests(unittest.TestCase):
-    def test_submenu_shows_all_seventeen_choices_grouped(self):
+    def test_submenu_shows_all_eighteen_choices_grouped(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, err, rc = _run_full_script("menu_options\n", "0\n", Path(tmp))
             self.assertEqual(rc, 0, err)
@@ -525,6 +562,7 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "15) Set probe max age (0-40 hours)",
                 "16) Toggle dedupe match (song/id)",
                 "17) Cycle Flow shape (arc/rise/fall/wave)",
+                "18) Set Flow skip recent (0-90 days, 0 = off)",
                 "0) Back",
             ):
                 self.assertIn(label, out)
@@ -535,6 +573,7 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "Flow size: 50 songs (10-200)",
                 "Flow pool: 400 songs (0-1000, 0 = no cap)",
                 "Flow shape: arc (arc/rise/fall/wave)",
+                "Flow skip recent: 0 days (0-90, 0 = off)",
                 "Flow source: Whole library",
                 "Flow target: SeTeR Flow",
                 "Artist spacing: 2 (1-5",
@@ -643,6 +682,25 @@ class MenuFullOptionsTests(unittest.TestCase):
                 (tmp / "dedupe-match").read_text(encoding="utf-8"), "song\n"
             )
 
+    def test_submenu_sets_flow_skip_recent_at_18(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                "menu_options\n",
+                "18\nabc\n18\n999\n18\n7\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(out.count("not a number 0-90"), 1)
+            self.assertEqual(out.count("Flow skip recent must be 0-90"), 1)
+            self.assertIn("Flow skip recent is now 7 days.", out)
+            self.assertIn("Flow skip recent: 7 days", out)
+            self.assertEqual(
+                (tmp / "flow-skip-recent-days").read_text(encoding="utf-8"),
+                "7\n",
+            )
+            self.assertGreaterEqual(out.count("18) Set Flow skip recent"), 4)
+
     def test_submenu_cycles_flow_shape_at_17(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -665,7 +723,7 @@ class MenuFullOptionsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out, err, rc = _run_full_script(
                 "load_persisted_options\nmenu_options\n",
-                "4\n2\n10\n16\n17\n0\n",
+                "4\n2\n10\n16\n17\n18\n0\n",
                 Path(tmp),
                 extra_env={
                     "SETER_FLOW_SIZE": "75",
@@ -673,6 +731,7 @@ class MenuFullOptionsTests(unittest.TestCase):
                     "SETER_FEATURING_SAME_ARTIST": "0",
                     "SETER_DEDUPE_MATCH": "id",
                     "SETER_FLOW_SHAPE": "fall",
+                    "SETER_FLOW_SKIP_RECENT_DAYS": "7",
                 },
             )
             self.assertEqual(rc, 0, err)
@@ -683,17 +742,22 @@ class MenuFullOptionsTests(unittest.TestCase):
             )
             self.assertIn("SETER_DEDUPE_MATCH=id in the environment", out)
             self.assertIn("SETER_FLOW_SHAPE=fall in the environment", out)
+            self.assertIn(
+                "SETER_FLOW_SKIP_RECENT_DAYS=7 in the environment", out
+            )
             self.assertNotIn("Flow size is now", out)
             self.assertNotIn("AI blend is now", out)
             self.assertNotIn("counts as same artist is now", out)
             self.assertNotIn("Dedupe match is now", out)
             self.assertNotIn("Flow shape is now", out)
+            self.assertNotIn("Flow skip recent is now", out)
             for name in (
                 "flow-size",
                 "ai-blend",
                 "featuring-same-artist",
                 "dedupe-match",
                 "flow-shape",
+                "flow-skip-recent-days",
             ):
                 self.assertFalse((Path(tmp) / name).exists())
 
@@ -733,6 +797,7 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_FLOW_SIZE": "120",
                 "SETER_FLOW_POOL_MAX": "0",
                 "SETER_FLOW_SHAPE": "fall",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "7",
                 "SETER_REDISCOVER_SIZE": "45",
                 "SETER_REDISCOVER_STALE_DAYS": "90",
                 "SETER_REDISCOVER_MAX_PER_ARTIST": "1",
@@ -746,6 +811,7 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.flow_size, 120)
         self.assertEqual(settings.flow_pool_max, 0)
         self.assertEqual(settings.flow_shape, "fall")
+        self.assertEqual(settings.flow_skip_recent_days, 7)
         self.assertEqual(settings.rediscover_min, 45)
         self.assertEqual(settings.stale_days, 90)
         self.assertEqual(settings.rediscover_max_per_artist, 1)
@@ -762,6 +828,7 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_FLOW_SIZE": "12.5",
                 "SETER_FLOW_POOL_MAX": "",
                 "SETER_FLOW_SHAPE": "sideways",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "many",
                 "SETER_REDISCOVER_SIZE": "many",
                 "SETER_AI_BLEND": "high",
                 "SETER_AI_MOOD_COST": "loud",
@@ -772,6 +839,9 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.flow_size, base.flow_size)
         self.assertEqual(settings.flow_pool_max, base.flow_pool_max)
         self.assertEqual(settings.flow_shape, base.flow_shape)
+        self.assertEqual(
+            settings.flow_skip_recent_days, base.flow_skip_recent_days
+        )
         self.assertEqual(settings.rediscover_min, base.rediscover_min)
         self.assertEqual(settings.ai_blend, base.ai_blend)
         self.assertEqual(settings.ai_mood_cost, base.ai_mood_cost)
@@ -783,6 +853,7 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_ARTIST_SPACING": "99",
                 "SETER_FLOW_SIZE": "1",
                 "SETER_FLOW_POOL_MAX": "5000",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "500",
                 "SETER_REDISCOVER_SIZE": "1",
                 "SETER_REDISCOVER_STALE_DAYS": "9999",
                 "SETER_AI_BLEND": "2.5",
@@ -792,6 +863,7 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.artist_spacing, 5)
         self.assertEqual(settings.flow_size, 10)
         self.assertEqual(settings.flow_pool_max, 1000)
+        self.assertEqual(settings.flow_skip_recent_days, 90)
         self.assertEqual(settings.rediscover_min, 5)
         self.assertEqual(settings.stale_days, 365)
         self.assertEqual(settings.ai_blend, 1.0)
@@ -803,6 +875,7 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "flow", "--library", "x",
                 "--flow-size", "42",
                 "--flow-shape", "wave",
+                "--flow-skip-recent-days", "3",
                 "--artist-spacing", "1",
                 "--ai-blend", "0.1",
                 "--no-featuring-same-artist",
@@ -810,6 +883,7 @@ class CliSettingsEnvTests(unittest.TestCase):
             {
                 "SETER_FLOW_SIZE": "120",
                 "SETER_FLOW_SHAPE": "rise",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "14",
                 "SETER_ARTIST_SPACING": "4",
                 "SETER_AI_BLEND": "0.9",
                 "SETER_FEATURING_SAME_ARTIST": "1",
@@ -817,6 +891,7 @@ class CliSettingsEnvTests(unittest.TestCase):
         )
         self.assertEqual(settings.flow_size, 42)
         self.assertEqual(settings.flow_shape, "wave")
+        self.assertEqual(settings.flow_skip_recent_days, 3)
         self.assertEqual(settings.artist_spacing, 1)
         self.assertEqual(settings.ai_blend, 0.1)
         self.assertFalse(settings.featuring_is_same_artist)

@@ -52,6 +52,10 @@ Common options:
   --size N             cap the output (shuffle / flow)
   --flow-shape SHAPE   Flow arc shape: arc, rise, fall, wave
                        (default arc; SETER_FLOW_SHAPE also sets it)
+  --flow-skip-recent-days N
+                       Flow: skip songs played within N days
+                       (0-90, 0 = off; SETER_FLOW_SKIP_RECENT_DAYS
+                       also sets it)
   --playlist NAME      playlist name recorded in --out (cosmetic here;
                        the bridge is what actually targets a playlist)
   --history PATH       Rediscover cooldown history (read-only for picks)
@@ -140,6 +144,11 @@ def _add_settings(parser: argparse.ArgumentParser) -> None:
         help="Flow arc shape: arc (45..90..40 rise then fall), rise "
         "(steady 40..90 climb), fall (steady 90..40 wind-down), wave "
         "(two peaks); default arc; SETER_FLOW_SHAPE also sets it",
+    )
+    parser.add_argument(
+        "--flow-skip-recent-days", type=int, default=None,
+        help="Flow: skip songs played within this many days (0-90, "
+        "0 = off, default; SETER_FLOW_SKIP_RECENT_DAYS also sets it)",
     )
     parser.add_argument("--rediscover-min", type=int, default=None)
     parser.add_argument("--rediscover-max", type=int, default=None)
@@ -244,6 +253,14 @@ def _settings_from(args: argparse.Namespace) -> Settings:
             args.flow_shape
             if getattr(args, "flow_shape", None) is not None
             else _env_shape("SETER_FLOW_SHAPE", base.flow_shape)
+        ),
+        "flow_skip_recent_days": (
+            args.flow_skip_recent_days
+            if getattr(args, "flow_skip_recent_days", None) is not None
+            else _env_int(
+                "SETER_FLOW_SKIP_RECENT_DAYS", 0, 90,
+                base.flow_skip_recent_days,
+            )
         ),
         "rediscover_min": (
             args.rediscover_min

@@ -19,6 +19,32 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-03.1: Flow skips songs played in the last N days,
+so a Flow set is fresh instead of a replay of what he just heard
+(not stable, not installed anywhere, on top of the v3.5 stable
+tree plus exp-2026-12-02.1). Flow used to pick from every eligible
+song, so a run could replay songs played that morning. It now takes
+a skip-recent window: `flow_skip_recent_days` in Settings (default
+0 = off, the old behaviour), `--flow-skip-recent-days` on the CLI,
+SETER_FLOW_SKIP_RECENT_DAYS in the environment, and menu Options
+choice 18 (0-90 days, 0 = off), saved in the flow-skip-recent-days
+file under the settings dir. With 7 set, a song played 0-6 days ago
+is left out, one played exactly 7 days ago is in, and a song with no
+played date is never skipped; a played date in the future counts as
+played today. When the skip would leave nothing eligible, Flow falls
+back to the full eligible set with a warning instead of failing the
+run, so a small library where everything was played yesterday still
+gets a Flow set. Measured here on a 6-song pool (played 0, 1, 6, 7,
+30 days ago, plus never played): skip 7 leaves exactly the 7-day,
+30-day, and never-played songs. The skip is a filter, not a score:
+the survivors keep their energies and walk order. Mac spot check if
+he wants it: Options 18 to 7, then `./run.sh flowPreview` and check
+nothing played this week shows up; the preview changes nothing.
+Still unproven on a Mac until a real Flow runs through it. Nothing
+else in this build changes: only flow.py, settings.py, cli.py,
+run.sh, two test files (one new, one updated), and the docs were
+touched, no bridge, rediscover, shuffle, or installer file.
+
 EXPERIMENTAL 2026-12-02.1: Flow arc shapes, so Flow can climb,
 wind down, or peak twice instead of only rising then falling
 (not stable, not installed anywhere, on top of the v3.5 stable
@@ -243,11 +269,11 @@ EXPERIMENTAL 2026-11-20.6: full Options page + colored menu banner
 (not stable, not installed anywhere, on top of the 2026-11-20.5
 experimental staging). The Options submenu (menu choice 8) now
 lists everything he might want to change, grouped with current
-values, 17 entries, 0 back: AI tagging, AI blend (0.0-1.0,
+values, 18 entries, 0 back: AI tagging, AI blend (0.0-1.0,
 default 0.6), AI mood cost (0-10, default 4), Flow size (10-200
 songs, default 50), Flow pool (0-1000, default 400, 0 = no cap),
 Flow shape (arc/rise/fall/wave, default arc, entry 17 cycles
-them),
+them), Flow skip recent (0-90 days, default 0 = off, entry 18),
 Flow source and target playlists (now entries 6 and 7), artist
 spacing (1-5, default 2), split collabs, "feat." counts as same
 artist (default on), Rediscover size (5-500, default 30), max per
@@ -1137,13 +1163,14 @@ SETER_PYTHON=/opt/homebrew/bin/python3 ./run.sh flowPreview
 
 Defaults match v2.6 plus the experimental Flow settings. Override them
 on the core command line, for example `--flow-size 30`,
-`--flow-shape rise`, `--artist-spacing 1`, `--rediscover-min 30`,
+`--flow-shape rise`, `--flow-skip-recent-days 7`,
+`--artist-spacing 1`, `--rediscover-min 30`,
 `--cooldown-days 14`, `--stale-days 60`. The runner uses defaults;
 edit `run.sh` if you want different ones baked in.
 
 ## What was actually tested, and what was not
 
-Tested here, for real (557 tests, all passing):
+Tested here, for real (777 tests, all passing):
 
 ```bash
 python3 -m unittest discover -s tests -v

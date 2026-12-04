@@ -39,6 +39,14 @@ class Settings:
     # steadily 40..90; fall winds down steadily 90..40; wave runs
     # two peaks. Anything unknown reads as arc (see normalize_flow_shape).
     flow_shape: str = "arc"
+    # Flow skip-recent (2026-12-03 experimental): songs played
+    # within this many days are left out of a Flow set, so a Flow
+    # run does not replay what he just heard. 0 = off (the old
+    # behaviour: every eligible song can be picked). A song with
+    # no played date is never skipped; when the skip would leave
+    # nothing eligible, prepare_flow falls back to the full
+    # eligible set rather than failing the run.
+    flow_skip_recent_days: int = 0
     # Preview display
     preview_show: int = 25
     # AI tagging for Flow (optional; see ai_tags.py). Off by default: the

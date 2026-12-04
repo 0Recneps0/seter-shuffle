@@ -824,6 +824,17 @@ options_set_flow_shape() {
   return 1
 }
 
+# Effective Flow skip-recent in days (0-90, default 0 = off):
+# songs played within this many days are left out of a Flow set.
+options_flow_skip_recent_days() {
+  options_read_int_file flow-skip-recent-days 0 0 90
+}
+
+options_set_flow_skip_recent_days() {
+  if options_write_file flow-skip-recent-days "$1"; then export SETER_FLOW_SKIP_RECENT_DAYS="$1"; return 0; fi
+  return 1
+}
+
 options_set_artist_spacing() {
   if options_write_file artist-spacing "$1"; then export SETER_ARTIST_SPACING="$1"; return 0; fi
   return 1
@@ -990,6 +1001,11 @@ load_persisted_options() {
     OPTIONS_FLOW_SHAPE_ENV_SET=1
   else
     export SETER_FLOW_SHAPE="$(options_flow_shape)"
+  fi
+  if [ -n "${SETER_FLOW_SKIP_RECENT_DAYS:-}" ]; then
+    OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET=1
+  else
+    export SETER_FLOW_SKIP_RECENT_DAYS="$(options_flow_skip_recent_days)"
   fi
   if [ -n "${SETER_ARTIST_SPACING:-}" ]; then
     OPTIONS_ARTIST_SPACING_ENV_SET=1
@@ -2280,11 +2296,13 @@ menu_options_set_value() {
 menu_options() {
   local choice ai_state split_state featuring_state dedupe_state
   local ai_blend ai_mood_cost flow_size flow_pool flow_source flow_target
+  local flow_shape flow_skip_recent
   local artist_spacing rediscover_size rediscover_max_per_artist
   local rediscover_cooldown rediscover_stale probe_age
   local new_val valid_rc env_note flow_source_note flow_target_note picked_lower
   local next_shape
   local blend_note mood_note size_note pool_note spacing_note shape_note
+  local skip_recent_note
   local red_size_note red_max_note red_cool_note red_stale_note
   local feat_note dedupe_note
   while true; do
@@ -2297,6 +2315,7 @@ menu_options() {
     flow_size="$(options_flow_size)"
     flow_pool="$(options_flow_pool_max)"
     flow_shape="$(options_flow_shape)"
+    flow_skip_recent="$(options_flow_skip_recent_days)"
     flow_source="$(options_flow_source)"
     if [ "$flow_source" = "library" ]; then
       flow_source="Whole library"
@@ -2325,6 +2344,7 @@ menu_options() {
     size_note="$(options_env_note SETER_FLOW_SIZE OPTIONS_FLOW_SIZE_ENV_SET)"
     pool_note="$(options_env_note SETER_FLOW_POOL_MAX OPTIONS_FLOW_POOL_MAX_ENV_SET)"
     shape_note="$(options_env_note SETER_FLOW_SHAPE OPTIONS_FLOW_SHAPE_ENV_SET)"
+    skip_recent_note="$(options_env_note SETER_FLOW_SKIP_RECENT_DAYS OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET)"
     spacing_note="$(options_env_note SETER_ARTIST_SPACING OPTIONS_ARTIST_SPACING_ENV_SET)"
     red_size_note="$(options_env_note SETER_REDISCOVER_SIZE OPTIONS_REDISCOVER_SIZE_ENV_SET)"
     red_max_note="$(options_env_note SETER_REDISCOVER_MAX_PER_ARTIST OPTIONS_REDISCOVER_MAX_PER_ARTIST_ENV_SET)"
@@ -2340,6 +2360,7 @@ menu_options() {
     printf '  Flow size: %s%s%s songs (10-200)%s\n' "${C_CYAN:-}" "$flow_size" "${C_RESET:-}" "$size_note"
     printf '  Flow pool: %s%s%s songs (0-1000, 0 = no cap)%s\n' "${C_CYAN:-}" "$flow_pool" "${C_RESET:-}" "$pool_note"
     printf '  Flow shape: %s%s%s (arc/rise/fall/wave)%s\n' "${C_CYAN:-}" "$flow_shape" "${C_RESET:-}" "$shape_note"
+    printf '  Flow skip recent: %s%s%s days (0-90, 0 = off)%s\n' "${C_CYAN:-}" "$flow_skip_recent" "${C_RESET:-}" "$skip_recent_note"
     printf '  Flow source: %s%s\n' "$flow_source" "$flow_source_note"
     printf '  Flow target: %s%s\n' "$flow_target" "$flow_target_note"
     printf '%s\n' "${C_BOLD:-}  Shuffle${C_RESET:-}"
@@ -2372,6 +2393,7 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  15) Set probe max age (0-40 hours)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  16) Toggle dedupe match (song/id)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  17) Cycle Flow shape (arc/rise/fall/wave)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  18) Set Flow skip recent (0-90 days, 0 = off)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
     printf 'Choice: '
     read -r choice || return 0
@@ -2517,6 +2539,9 @@ menu_options() {
             echo "could not save Flow shape; unchanged."
           fi
         fi
+        ;;
+      18)
+        menu_options_set_value 'Flow skip recent in days (0-90, 0 = off): ' 0 90 'Flow skip recent' OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET SETER_FLOW_SKIP_RECENT_DAYS options_validate_number options_set_flow_skip_recent_days days
         ;;
       0|q|quit)
         return 0

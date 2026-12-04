@@ -129,6 +129,17 @@ Songs that DO have BPM score exactly as in the AppleScript build.
   the AppleScript build. (The fallback energy model does give
   heavily-skipped songs a small penalty; that is a score, not an
   exclusion.)
+- SKIP-RECENT (2026-12-03 experimental): with
+  Settings.flow_skip_recent_days > 0, a song played within that many
+  days of the run is left out of the pool, so Flow does not replay
+  what he just heard. A song with no played date is never skipped,
+  and a played date in the future counts as played today (the dump
+  labels local wall-clock time as UTC, so a one-hour DST skew can
+  push a just-played song an hour past "now"). When the skip would
+  leave nothing eligible, prepare_flow falls back to the full
+  eligible set with a stderr warning instead of failing the run:
+  a small library where everything was played yesterday still
+  gets a Flow set.
 - POOL: when more songs are eligible than `flow_pool_max`, the pool
   is drawn stratified by energy (see `draw_flow_pool`), not uniform
   random: a uniform draw over a library where hot or cold songs are
@@ -833,7 +844,11 @@ def prepare_flow(
     the AppleScript build) and at the pool size. `now` is the reference
     time for the played-date / date-added recency nudge; when omitted
     the dump-frame clock is used (see tracks.dump_now), and tests pass
-    a fixed clock.
+    a fixed clock. `now` is also the reference for the skip-recent
+    filter (Settings.flow_skip_recent_days): songs played within
+    that many days of `now` are left out, unless that would leave
+    nothing eligible, in which case the full eligible set is used
+    with a stderr warning.
 
     `tagger` is optional AI tagging (ai_tags.FlowTagger): it receives
     only the pool tracks (never the whole library) and returns
@@ -851,6 +866,35 @@ def prepare_flow(
     eligible = [t for t in tracks if t.enabled and not t.disliked]
     if not eligible:
         return [], [], 0
+    # Skip-recent: leave out songs played within
+    # settings.flow_skip_recent_days of `now`, so Flow does not
+    # replay what he just heard. A song with no played date is
+    # never skipped; a future played date counts as played today.
+    # When the skip would leave nothing eligible, fall back to
+    # the full eligible set with a warning instead of failing
+    # the run (a small library where everything was played
+    # yesterday still gets a Flow set).
+    skip_days = settings.flow_skip_recent_days
+    if skip_days > 0:
+        kept = []
+        for t in eligible:
+            if t.played_date is None:
+                kept.append(t)
+                continue
+            days = (now - t.played_date).days
+            if days < 0:
+                days = 0
+            if days >= skip_days:
+                kept.append(t)
+        if kept:
+            eligible = kept
+        else:
+            print(
+                "warning: Flow skip-recent "
+                f"({skip_days} days) left no songs; using the full "
+                "eligible set",
+                file=sys.stderr,
+            )
     energies = [flow_energy(t, now=now) for t in eligible]
     groups = [genre_group(t.genre) for t in eligible]
     years = [t.year for t in eligible]

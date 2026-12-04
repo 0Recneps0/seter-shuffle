@@ -7,6 +7,58 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-03 — EXPERIMENTAL: Flow skips songs played in the last N days, so a Flow set is fresh instead of a replay (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-02.1 (763 tests).
+
+What changed, nothing else:
+- Flow used to pick from every eligible song, so a run could replay
+  songs he had just heard that morning. It now takes a skip-recent
+  window: `flow_skip_recent_days` in Settings (default 0 = off, the
+  old behaviour), `--flow-skip-recent-days` on the CLI,
+  `SETER_FLOW_SKIP_RECENT_DAYS` in the environment, and menu Options
+  choice 18, which sets 0-90 days and saves the pick in the
+  `flow-skip-recent-days` file under the settings dir (run.sh
+  `options_flow_skip_recent_days` /
+  `options_set_flow_skip_recent_days`, loaded by
+  `load_persisted_options` like the other settings, env wins
+  over the file). With 7 set, a song played 0-6 days ago is left
+  out of the pool, one played exactly 7 days ago is in, and a song
+  with no played date is never skipped; a played date in the future
+  counts as played today (the dump labels local wall-clock time as
+  UTC, so a one-hour DST skew can push a just-played song past
+  "now"). The skip is a filter in `prepare_flow`, not a score: the
+  survivors keep their energies and their walk order, and the
+  "eligible" count in the Flow header reflects the filtered pool.
+  When the skip would leave nothing eligible, Flow falls back to
+  the full eligible set with a stderr warning instead of failing
+  the run, so a small library where everything was played yesterday
+  still gets a Flow set; the fallback never resurrects disabled or
+  disliked songs.
+- Measured here on a 6-song pool (played 0, 1, 6, 7, 30 days ago,
+  plus never played, all energy 63): skip 7 leaves exactly the
+  7-day, 30-day, and never-played songs; skip 1 leaves everything
+  but the song played today. The Options page now shows all
+  eighteen choices with the Flow skip recent line.
+- Tests: 777 pass (763 + 14 new: 12 in
+  tests/test_flow_skip_recent.py, 2 in
+  tests/test_menu_full_options.py): the window and its boundary,
+  never-played songs never skipped, a future played date counting
+  as today, the all-recent fallback with its warning (and disabled
+  / disliked songs staying out), the survivors' energies and order
+  unchanged, the CLI flag / env / flag-wins-over-env / garbage-env /
+  clamp rules, the run.sh getter/setter/loader/menu cycle (choice
+  18 sets 7, rejects "abc" and 999, and refuses when the env is
+  set), and the Options page now showing all eighteen choices with
+  the Flow skip recent line. A mutation check on a copy (the skip
+  forced to 0 inside prepare_flow) fails 6 of the 12 new tests.
+- Still unproven on a Mac: the skip is exercised here against
+  fixture libraries, not a real library. Nothing about shuffle,
+  Rediscover, dedupe, undo, restore, the daily run, or the bridge
+  changed.
+
 ## 2026-12-02 — EXPERIMENTAL: Flow arc shapes, so Flow can climb, wind down, or peak twice instead of only rising then falling (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
