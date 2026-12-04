@@ -24,8 +24,14 @@ Design rules (same spirit as the rest of the core):
 - CACHED. Tags live in a JSON file keyed by persistent ID with a
   signature of the metadata they were made from, so a song is tagged
   once, and re-tagged only if its title, artist, genre, year or BPM
-  changed or PROMPT_VERSION was bumped. The cache is written
-  atomically after every batch, so a crash loses at most one batch.
+  changed, its song overview appeared or changed, or PROMPT_VERSION
+  was bumped. The cache is written atomically after every batch, so
+  a crash loses at most one batch.
+- SONG OVERVIEWS (song_overviews.py). A track with a cached
+  overview .txt gets its vibe notes in the tagging prompt, so the
+  model judges energy and mood from what the song sounds like
+  instead of guessing from a bare title. No overview means tagging
+  works exactly as before.
 - BOUNDED. A per-run time budget and a consecutive-failure limit stop
   a stuck model from hanging the daily run; whatever was tagged so
   far is kept.
@@ -57,16 +63,23 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence
+
+if TYPE_CHECKING:
+    from .song_overviews import OverviewStore
 
 from .flow import MOODS, AiTag
 from .tracks import Track
 
-PROMPT_VERSION = 2  # v2 (2026-11-20): BPM 0 is sent as unknown. On
-# Spencer's Mac the model copied the BPM number straight into energy
-# (72 -> 72, 116 -> 116, no BPM -> 0), and his whole library dumps
-# BPM 0, so every song came back energy 0. Bumping the version
-# retires those cached zero tags: their sigs were made under v1.
+PROMPT_VERSION = 3  # v3 (2026-12-04): song overviews are sent as
+# vibe context (see song_overviews.py), and the instructions say so.
+# Bumping the version retires v2 tags: a tag made without the
+# overview context is remade with it when an overview exists.
+# v2 (2026-11-20): BPM 0 is sent as unknown. On Spencer's Mac the
+# model copied the BPM number straight into energy (72 -> 72,
+# 116 -> 116, no BPM -> 0), and his whole library dumps BPM 0, so
+# every song came back energy 0. Bumping the version retires those
+# cached zero tags: their sigs were made under v1.
 CACHE_FORMAT = 1
 
 # (argv, stdin_text) -> (returncode, stdout, stderr). Never raises.
@@ -78,8 +91,11 @@ INSTRUCTIONS = (
     "copying n unchanged. energy is an integer from 0 (very calm, sparse, "
     "slow) to 100 (very intense, loud, fast, danceable). mood is exactly "
     "one of: " + ", ".join(MOODS) + ". If you do not recognise a song, "
-    "judge it from its genre, year and bpm. Do not skip lines and do not "
-    "add commentary."
+    "judge it from its genre, year and bpm. Vibe notes, when present, "
+    "describe a song's sound, mood and energy: use them to judge energy "
+    "and mood, especially for songs you do not recognise, and to place "
+    "each song on the energy curve. Facts like year are secondary. "
+    "Do not skip lines and do not add commentary."
 )
 
 # Property descriptions baked into the schemas (the CLI has no enums or
@@ -138,26 +154,61 @@ def _bpm_field(bpm: float | None) -> str:
     return f"{bpm:g}"
 
 
-def track_signature(track: Track) -> str:
-    """Short hash of the metadata a tag was made from."""
+def track_signature(track: Track, overview: str | None = None) -> str:
+    """Short hash of the metadata a tag was made from.
+
+    The overview text is part of the signature when one was used:
+    a song tagged before its overview existed is re-tagged once
+    the overview is there, and re-tagged again if the overview
+    changes. With no overview the signature is exactly the v2
+    one, so existing cached tags stay valid.
+    """
     bpm = _bpm_field(track.bpm)
+    overview_hash = (
+        hashlib.sha1(overview.encode("utf-8")).hexdigest()[:12]
+        if overview
+        else ""
+    )
     raw = "\x1f".join(
         (
             str(PROMPT_VERSION),
             _field(track.name), _field(track.artist), _field(track.genre),
             "" if track.year is None else str(track.year), bpm,
+            overview_hash,
         )
     )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
-def build_prompt(tracks: Sequence[Track]) -> str:
-    """One `n|title|artist|genre|year|bpm` line per track, n from 1."""
+def build_prompt(tracks: Sequence[Track], overviews: Mapping[str, str] | None = None) -> str:
+    """One `n|title|artist|genre|year|bpm` line per track, n from 1,
+    plus a Vibe notes section for the tracks that have a song
+    overview. The notes are vibe context for Flow sequencing: what
+    the song sounds like, its mood and energy, so the model can
+    place it on the energy curve. Tracks without an overview get
+    no notes line, and a call with no overviews at all builds
+    exactly the old prompt.
+    """
     lines = []
     for n, t in enumerate(tracks, start=1):
         bpm = _bpm_field(t.bpm)
         year = "" if t.year is None else str(t.year)
         lines.append("|".join((str(n), _field(t.name), _field(t.artist), _field(t.genre), year, bpm)))
+    if overviews:
+        from .song_overviews import overview_vibe_line
+
+        notes = []
+        for n, t in enumerate(tracks, start=1):
+            text = overviews.get(t.persistent_id)
+            if text:
+                notes.append(f"{n}: {overview_vibe_line(text)}")
+        if notes:
+            lines.append("")
+            lines.append(
+                "Vibe notes (sound, mood and energy — use these to place "
+                "each song on the energy curve):"
+            )
+            lines.extend(notes)
     return "\n".join(lines)
 
 
@@ -279,18 +330,18 @@ class TagCache:
         except OSError:
             pass
 
-    def get(self, track: Track) -> AiTag | None:
+    def get(self, track: Track, overview: str | None = None) -> AiTag | None:
         entry = self.entries.get(track.persistent_id)
-        if entry is None or entry.get("sig") != track_signature(track):
+        if entry is None or entry.get("sig") != track_signature(track, overview):
             return None
         mood = entry.get("mood")
         return AiTag(energy=entry["energy"], mood=mood if mood in MOODS else None)
 
-    def put(self, track: Track, tag: AiTag) -> None:
+    def put(self, track: Track, tag: AiTag, overview: str | None = None) -> None:
         self.entries[track.persistent_id] = {
             "energy": tag.energy,
             "mood": tag.mood,
-            "sig": track_signature(track),
+            "sig": track_signature(track, overview),
             "at": date.today().isoformat(),
         }
 
@@ -412,14 +463,23 @@ class FmClient:
         self._schemas_ready = True
 
     # -- respond ------------------------------------------------------
-    def respond(self, tracks: Sequence[Track], schema: Path) -> str | None:
-        """One `fm respond` call; the raw stdout, or None on failure."""
+    def respond(
+        self,
+        tracks: Sequence[Track],
+        schema: Path,
+        overviews: Mapping[str, str] | None = None,
+    ) -> str | None:
+        """One `fm respond` call; the raw stdout, or None on failure.
+
+        `overviews` maps persistent_id -> overview .txt contents;
+        tracks with an entry get a Vibe notes line in the prompt.
+        """
         base = [
             self.fm, "respond", "--use-case", "content-tagging", "--greedy",
             "--no-stream", "--schema", str(schema), "--instructions", INSTRUCTIONS,
             *self.extra_args,
         ]
-        prompt = build_prompt(tracks)
+        prompt = build_prompt(tracks, overviews)
         rc, out, err = self.runner(base, prompt)
         if rc != 0 and "guardrail" in err.lower():
             rc, out, err = self.runner(
@@ -444,7 +504,15 @@ def _is_json_object(text: str) -> bool:
 
 
 class FlowTagger:
-    """Callable for prepare_flow(tagger=...): tags pool tracks, cached."""
+    """Callable for prepare_flow(tagger=...): tags pool tracks, cached.
+
+    `overviews` is an OverviewStore (song_overviews.py) or None.
+    When it is set and `overviews_enabled` is true, a track with a
+    cached overview .txt gets its vibe notes in the tagging prompt
+    and its tag signature covers the overview text, so a song is
+    re-tagged when its overview appears or changes. A track with
+    no overview tags exactly as before.
+    """
 
     def __init__(
         self,
@@ -455,6 +523,8 @@ class FlowTagger:
         max_consecutive_failures: int = 3,
         clock: Callable[[], float] = time.monotonic,
         log: Callable[[str], None] | None = None,
+        overviews: "OverviewStore | None" = None,
+        overviews_enabled: bool = True,
     ):
         self.cache = cache
         self.client = client
@@ -463,9 +533,22 @@ class FlowTagger:
         self.max_failures = max(1, max_consecutive_failures)
         self.clock = clock
         self.log = log or (lambda msg: print(msg, file=sys.stderr))
+        self.overviews = overviews
+        self.overviews_enabled = overviews_enabled
         self.stats = {"cached": 0, "tagged": 0, "failed": 0, "skipped": 0}
         self.stopped: str | None = None
         self._started = 0.0
+
+    def _overview_for(self, track: Track) -> str | None:
+        """The track's overview .txt, or None when overviews are
+        off, the store is absent, or no file exists. A read error
+        is a missing overview, never a tagging failure."""
+        if not self.overviews_enabled or self.overviews is None:
+            return None
+        try:
+            return self.overviews.get(track)
+        except OSError:
+            return None
 
     def summary(self) -> str:
         s = self.stats
@@ -482,7 +565,7 @@ class FlowTagger:
         result: dict[str, AiTag] = {}
         need: list[Track] = []
         for pid, t in unique.items():
-            tag = self.cache.get(t)
+            tag = self.cache.get(t, self._overview_for(t))
             if tag is not None:
                 result[pid] = tag
                 self.stats["cached"] += 1
@@ -523,7 +606,7 @@ class FlowTagger:
             else:
                 failures += 1
             for t, tag in got:
-                self.cache.put(t, tag)
+                self.cache.put(t, tag, self._overview_for(t))
                 result[t.persistent_id] = tag
             self.stats["tagged"] += len(got)
             self.stats["failed"] += len(chunk) - len(got)
@@ -535,8 +618,13 @@ class FlowTagger:
     ) -> list[tuple[Track, AiTag]]:
         """Tag one batch; retry songs the batch missed one at a time."""
         done: dict[int, AiTag] = {}
+        chunk_overviews = {
+            t.persistent_id: ov
+            for t in chunk
+            if (ov := self._overview_for(t)) is not None
+        }
         if batch_schema is not None and len(chunk) > 1:
-            out = self.client.respond(chunk, batch_schema)
+            out = self.client.respond(chunk, batch_schema, chunk_overviews)
             if out is not None:
                 try:
                     done = validate_tags(out, list(range(1, len(chunk) + 1)))
@@ -547,7 +635,12 @@ class FlowTagger:
                 continue
             if self.clock() - self._started > self.time_budget:
                 break  # a stuck model must not run a 20-call retry past the budget
-            out = self.client.respond([t], self.client.item_schema)  # type: ignore[arg-type]
+            out = self.client.respond(
+                [t], self.client.item_schema,  # type: ignore[arg-type]
+                {t.persistent_id: ov}
+                if (ov := self._overview_for(t)) is not None
+                else None,
+            )
             if out is None:
                 continue
             try:

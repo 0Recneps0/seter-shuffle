@@ -58,6 +58,15 @@
 #   ./run.sh daily-status           read-only daily health report: plist,
 #                                   loaded job, last run, AI state,
 #                                   newest manifest; changes nothing
+#   ./run.sh fetch-overviews [limit]
+#                                   fetch song overviews (Wikipedia +
+#                                   MusicBrainz, key-free) for library
+#                                   songs with no cached .txt, into
+#                                   the AI state dir's song-overviews/;
+#                                   vibe-first notes the AI tagger
+#                                   reads as context. Skips cached
+#                                   songs and failures, never touches
+#                                   a playlist; limit caps the fetch.
 #   ./run.sh organize               move loose *.bak-YYYYMMDD-HHMMSS
 #                                   files into previous-versions/<stamp>/
 #                                   buckets; moves only, never deletes
@@ -358,6 +367,9 @@ log "python: $CHECK_OUT"
 # the same dir the AI marker and tag cache already use;
 # SETER_AI_DIR is a test hook, never set by a real run):
 #   ai-enabled             empty marker: AI tagging for Flow is on
+#   ai-overviews-off       empty marker: song overviews are NOT sent
+#                          to the tagger (default is on, so the
+#                          marker only exists to turn them off)
 #   split-collabs-enabled  empty marker: "A & B" counts as artist "A"
 #   probe-max-age-hours    one number 0-40: the daily run skips a
 #                          target's self-probe while its mapping is
@@ -408,6 +420,49 @@ options_set_ai() {
     touch "$dir/ai-enabled" || return 1
   else
     rm -f "$dir/ai-enabled"
+  fi
+  return 0
+}
+
+# Effective song-overviews state (2026-12-04 experimental): a
+# recognized SETER_AI_OVERVIEWS value decides, otherwise the
+# ai-overviews-off marker file. The default is ON (no marker
+# file), so the toggle writes a marker only to turn them off:
+# overviews only exist if Spencer ran fetch-overviews, and a
+# song without one tags exactly as before.
+options_overviews_on() {
+  local flag
+  flag="$(printf '%s' "${SETER_AI_OVERVIEWS:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$flag" in
+    1|true|yes|on) return 0 ;;
+    0|false|no|off) return 1 ;;
+  esac
+  [ ! -f "$(options_dir)/ai-overviews-off" ]
+}
+
+# Whether SETER_AI_OVERVIEWS holds a recognized value (and
+# therefore overrides the marker file, so the menu must not
+# pretend a toggle changes anything).
+options_overviews_env_set() {
+  local flag
+  flag="$(printf '%s' "${SETER_AI_OVERVIEWS:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$flag" in
+    1|true|yes|on|0|false|no|off) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+options_set_overviews() {
+  local dir
+  dir="$(options_dir)"
+  if [ "$1" = "on" ]; then
+    mkdir -p "$dir" || return 1
+    rm -f "$dir/ai-overviews-off"
+    export SETER_AI_OVERVIEWS=1
+  else
+    mkdir -p "$dir" || return 1
+    touch "$dir/ai-overviews-off" || return 1
+    export SETER_AI_OVERVIEWS=0
   fi
   return 0
 }
@@ -987,6 +1042,13 @@ load_persisted_options() {
   else
     export SETER_AI_MOOD_COST="$(options_ai_mood_cost)"
   fi
+  if [ -n "${SETER_AI_OVERVIEWS:-}" ]; then
+    OPTIONS_AI_OVERVIEWS_ENV_SET=1
+  elif [ -f "$(options_dir)/ai-overviews-off" ]; then
+    export SETER_AI_OVERVIEWS=0
+  else
+    export SETER_AI_OVERVIEWS=1
+  fi
   if [ -n "${SETER_FLOW_SIZE:-}" ]; then
     OPTIONS_FLOW_SIZE_ENV_SET=1
   else
@@ -1063,9 +1125,9 @@ else
   CMD="${1:-}"
 fi
 case "$CMD" in
-  audit|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups) ;;
+  audit|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews) ;;
   *)
-    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -1129,7 +1191,7 @@ acquire_lock() {
 # itself below: a dry run must skip the lock, and a refusal must
 # say DAILY SKIPPED, which the generic refusal cannot.
 case "$CMD" in
-  audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily) ;;
+  audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews) ;;
   *)
     if ! acquire_lock "run.sh $CMD"; then
       echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
@@ -2295,6 +2357,7 @@ menu_options_set_value() {
 
 menu_options() {
   local choice ai_state split_state featuring_state dedupe_state
+  local overviews_state
   local ai_blend ai_mood_cost flow_size flow_pool flow_source flow_target
   local flow_shape flow_skip_recent
   local artist_spacing rediscover_size rediscover_max_per_artist
@@ -2302,11 +2365,12 @@ menu_options() {
   local new_val valid_rc env_note flow_source_note flow_target_note picked_lower
   local next_shape
   local blend_note mood_note size_note pool_note spacing_note shape_note
-  local skip_recent_note
+  local skip_recent_note overviews_note
   local red_size_note red_max_note red_cool_note red_stale_note
   local feat_note dedupe_note
   while true; do
     if options_ai_on; then ai_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else ai_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    if options_overviews_on; then overviews_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else overviews_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_split_collabs_on; then split_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else split_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_featuring_on; then featuring_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else featuring_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     dedupe_state="$(options_dedupe_match)"
@@ -2341,6 +2405,7 @@ menu_options() {
     fi
     blend_note="$(options_env_note SETER_AI_BLEND OPTIONS_AI_BLEND_ENV_SET)"
     mood_note="$(options_env_note SETER_AI_MOOD_COST OPTIONS_AI_MOOD_COST_ENV_SET)"
+    overviews_note="$(options_env_note SETER_AI_OVERVIEWS OPTIONS_AI_OVERVIEWS_ENV_SET)"
     size_note="$(options_env_note SETER_FLOW_SIZE OPTIONS_FLOW_SIZE_ENV_SET)"
     pool_note="$(options_env_note SETER_FLOW_POOL_MAX OPTIONS_FLOW_POOL_MAX_ENV_SET)"
     shape_note="$(options_env_note SETER_FLOW_SHAPE OPTIONS_FLOW_SHAPE_ENV_SET)"
@@ -2355,6 +2420,7 @@ menu_options() {
     printf '\n%s\n' "${C_BOLD:-}Options${C_RESET:-}"
     printf '%s\n' "${C_BOLD:-}  AI + Flow${C_RESET:-}"
     printf '  AI tagging for Flow: %s\n' "$ai_state"
+    printf '  Song overviews for AI: %s%s\n' "$overviews_state" "$overviews_note"
     printf '  AI blend: %s%s%s (0-1)%s\n' "${C_CYAN:-}" "$ai_blend" "${C_RESET:-}" "$blend_note"
     printf '  AI mood cost: %s%s%s (0-10, 0 = moods do not steer Flow)%s\n' "${C_CYAN:-}" "$ai_mood_cost" "${C_RESET:-}" "$mood_note"
     printf '  Flow size: %s%s%s songs (10-200)%s\n' "${C_CYAN:-}" "$flow_size" "${C_RESET:-}" "$size_note"
@@ -2394,6 +2460,7 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  16) Toggle dedupe match (song/id)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  17) Cycle Flow shape (arc/rise/fall/wave)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  18) Set Flow skip recent (0-90 days, 0 = off)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  19) Toggle song overviews for AI tagging${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
     printf 'Choice: '
     read -r choice || return 0
@@ -2543,6 +2610,15 @@ menu_options() {
       18)
         menu_options_set_value 'Flow skip recent in days (0-90, 0 = off): ' 0 90 'Flow skip recent' OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET SETER_FLOW_SKIP_RECENT_DAYS options_validate_number options_set_flow_skip_recent_days days
         ;;
+      19)
+        if options_overviews_env_set; then
+          echo "Song overviews are set by SETER_AI_OVERVIEWS=$SETER_AI_OVERVIEWS in the environment; unset it to use the menu setting."
+        elif options_overviews_on; then
+          options_set_overviews off && echo "Song overviews for AI tagging are now OFF."
+        else
+          options_set_overviews on && echo "Song overviews for AI tagging are now ON."
+        fi
+        ;;
       0|q|quit)
         return 0
         ;;
@@ -2584,6 +2660,7 @@ if [ "$CMD" = "menu" ]; then
       "${C_BOLD_CYAN:-}  6) Flow preview${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  7) Audit${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  8) Options${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  9) Fetch song overviews (for AI tagging)${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
     printf 'Choice: '
     read -r choice || exit 0
@@ -2648,6 +2725,9 @@ if [ "$CMD" = "menu" ]; then
         ;;
       8)
         menu_options
+        ;;
+      9)
+        bash "$ROOT/run.sh" fetch-overviews || notify "SeTeR Shuffle: fetch overviews failed"
         ;;
       0|q|quit)
         exit 0
@@ -3291,6 +3371,19 @@ case "$CMD" in
     log "audit (no Music changes)"
     step "audit" "$PY" -m seter_shuffle.cli audit --library "$DUMP" || exit 1
     log "audit done; nothing was applied"
+    ;;
+  fetch-overviews)
+    # Read-only for Music (writes only song-overviews/*.txt in the
+    # AI state dir), so it takes no lock and needs no mapping.
+    # $2 is an optional fetch cap; a non-number is refused by
+    # the Python CLI (argparse), which exits 2 with usage.
+    log "fetch-overviews (no Music changes)"
+    if [ -n "${2:-}" ]; then
+      step "fetch song overviews" "$PY" -m seter_shuffle.cli fetch-overviews --library "$DUMP" --limit "$2" || exit 1
+    else
+      step "fetch song overviews" "$PY" -m seter_shuffle.cli fetch-overviews --library "$DUMP" || exit 1
+    fi
+    log "fetch-overviews done; nothing was applied"
     ;;
   flowPreview)
     log "flowPreview (no Music changes)"

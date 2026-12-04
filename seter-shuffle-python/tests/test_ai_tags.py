@@ -32,6 +32,7 @@ from seter_shuffle.ai_tags import (
 )
 from seter_shuffle.flow import AiTag, flow_order, mood_cost, prepare_flow
 from seter_shuffle.settings import Settings
+from seter_shuffle.song_overviews import OverviewStore
 from seter_shuffle.tracks import Track
 
 ITEM_SCHEMA = '{"type":"object","properties":{"n":{"type":"integer"},"energy":{"type":"integer"},"mood":{"type":"string"}}}'
@@ -61,7 +62,10 @@ class FakeFm:
             return 1, "", "You must accept the license: sudo fm license"
         if self.mode == "fail":
             return 1, "", "boom"
-        lines = [l for l in stdin.splitlines() if l.strip()]
+        # Only the numbered n|title|... lines are songs: a prompt
+        # with song overviews also carries a Vibe notes section,
+        # which is context for the model, not an input line.
+        lines = [l for l in stdin.splitlines() if l.strip() and l.split("|")[0].strip().isdigit()]
         tags = []
         for line in lines:
             n = int(line.split("|")[0])
@@ -148,6 +152,39 @@ class PromptTests(unittest.TestCase):
             track_signature(tr("p", bpm=120.0)),
         )
 
+    def test_prompt_without_overviews_is_the_old_prompt(self):
+        t = [tr("x", name="Song", artist="Ar", genre="G", year=1999, bpm=120.0)]
+        self.assertEqual(build_prompt(t), "1|Song|Ar|G|1999|120")
+        self.assertEqual(build_prompt(t, {}), "1|Song|Ar|G|1999|120")
+        self.assertEqual(build_prompt(t, {"zz": "unrelated"}), "1|Song|Ar|G|1999|120")
+
+    def test_prompt_with_overview_adds_vibe_notes(self):
+        # Vibe context for Flow sequencing, not dry facts: the note
+        # carries the sound and mood, and the facts line stays out.
+        t = [tr("x", name="Yellow", artist="Coldplay", genre="Rock", year=2000),
+             tr("y", name="Other", artist="Nobody")]
+        overview = (
+            "Coldplay - Yellow\n\nSounds like: rock\n"
+            "Vibe: a slow, dreamy tempo with a gentle acoustic guitar and a soaring chorus.\n"
+            "Facts: Parachutes, 2000\nSource: https://en.wikipedia.org/wiki/Yellow\n"
+        )
+        prompt = build_prompt(t, {"x": overview})
+        self.assertIn("1|Yellow|Coldplay|Rock|2000|", prompt)
+        self.assertIn("Vibe notes (sound, mood and energy", prompt)
+        self.assertIn("1: a slow, dreamy tempo with a gentle acoustic guitar and a soaring chorus.", prompt)
+        self.assertNotIn("2:", prompt)  # the song without an overview gets no note
+        self.assertNotIn("Facts:", prompt)
+        self.assertNotIn("Parachutes", prompt)
+
+    def test_signature_changes_when_an_overview_appears(self):
+        t = tr("p", genre="Rock")
+        self.assertEqual(track_signature(t), track_signature(t, None))
+        self.assertNotEqual(track_signature(t), track_signature(t, "Coldplay - Yellow\n\nVibe: dreamy."))
+        self.assertNotEqual(
+            track_signature(t, "overview one"),
+            track_signature(t, "overview two"),
+        )
+
 
 class CacheTests(unittest.TestCase):
     def test_roundtrip_and_signature_invalidation(self):
@@ -166,18 +203,19 @@ class CacheTests(unittest.TestCase):
         # The 2026-11-20 zero tags were made under prompt v1; v2 must
         # treat them as stale so Flow re-tags the songs instead of
         # reusing energy 0 forever. The track here has a real BPM, so
-        # the version bump alone is what retires the tag.
-        self.assertEqual(ai_tags_module.PROMPT_VERSION, 2)
+        # the version bump alone is what retires the tag. Same rule
+        # for v3 (2026-12-04): overviews in the prompt retire v2 tags.
+        self.assertEqual(ai_tags_module.PROMPT_VERSION, 3)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "ai-tags.json"
             old = ai_tags_module.PROMPT_VERSION
             try:
-                ai_tags_module.PROMPT_VERSION = 1
+                ai_tags_module.PROMPT_VERSION = 2
                 c = TagCache(path)
                 t = tr("p1", genre="Rock", bpm=120.0)
                 c.put(t, AiTag(0, "calm"))
                 c.save()
-                ai_tags_module.PROMPT_VERSION = 2
+                ai_tags_module.PROMPT_VERSION = 3
                 self.assertIsNone(TagCache(path).get(t))
             finally:
                 ai_tags_module.PROMPT_VERSION = old
@@ -322,6 +360,48 @@ class ClientAndTaggerTests(unittest.TestCase):
         fm = Guard()
         out = self.tagger(fm, batch_size=2)([tr("a"), tr("b")])
         self.assertEqual(len(out), 2)
+
+    def test_overview_vibe_notes_reach_fm_and_retag_when_they_appear(self):
+        # A song with a cached overview .txt gets its vibe notes in
+        # the prompt, so the model judges from sound and mood; a
+        # song tagged before its overview existed is re-tagged once
+        # the overview is there (the signature covers the overview).
+        store = OverviewStore(self.dir / "song-overviews")
+        track = tr("a", name="Yellow", artist="Coldplay")
+        fm = FakeFm()
+        out = self.tagger(fm, overviews=store)([track])
+        self.assertEqual(len(out), 1)
+        prompt = next(s for a, s in fm.calls if a[1] == "respond")
+        self.assertNotIn("Vibe notes", prompt)
+        # now the overview exists: the cached tag is stale, the
+        # song is re-tagged, and the vibe line is in the prompt
+        store.put(track, "Coldplay - Yellow\n\nVibe: a slow, dreamy tempo.\nFacts: Parachutes, 2000\n")
+        fm2 = FakeFm()
+        out2 = self.tagger(fm2, overviews=store)([track])
+        self.assertEqual(len(out2), 1)
+        prompt2 = next(s for a, s in fm2.calls if a[1] == "respond")
+        self.assertIn("Vibe notes", prompt2)
+        self.assertIn("1: a slow, dreamy tempo.", prompt2)
+        self.assertNotIn("Parachutes", prompt2)
+        # third run: same overview, the tag is cached, fm is silent
+        fm3 = FakeFm()
+        self.assertEqual(self.tagger(fm3, overviews=store)([track]), out2)
+        self.assertEqual(fm3.respond_calls, 0)
+
+    def test_overviews_disabled_tags_from_metadata_alone(self):
+        store = OverviewStore(self.dir / "song-overviews")
+        track = tr("a", name="Yellow", artist="Coldplay")
+        store.put(track, "Coldplay - Yellow\n\nVibe: a slow, dreamy tempo.\n")
+        fm = FakeFm()
+        out = self.tagger(fm, overviews=store, overviews_enabled=False)([track])
+        self.assertEqual(len(out), 1)
+        prompt = next(s for a, s in fm.calls if a[1] == "respond")
+        self.assertNotIn("Vibe notes", prompt)
+        # and the tag made with overviews off is reused by a later
+        # off run, but not by an on run (different signature)
+        fm2 = FakeFm()
+        self.assertEqual(self.tagger(fm2, overviews=store, overviews_enabled=False)([track]), out)
+        self.assertEqual(fm2.respond_calls, 0)
 
     def test_selftest_reports_ok_and_failure(self):
         lines = []

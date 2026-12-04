@@ -7,6 +7,82 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-04 — EXPERIMENTAL: song overviews for the AI tagger, vibe-first, so Flow places songs from what they sound like (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 (777 tests).
+
+What changed, nothing else:
+- The on-device model cannot search the web, so it tagged from
+  title/artist/genre/year/BPM alone and guessed wrong on songs it
+  did not know. There is now a fetcher (seter_shuffle/
+  song_overviews.py) that writes one .txt per song into the AI
+  state dir's song-overviews/, and the tagger reads it as vibe
+  context. Sources are key-free only (Wikipedia REST summary API
+  for the overview text, MusicBrainz for genre tags; the dump
+  already knows album and year, so no release lookup is needed).
+  No API key is ever required.
+- Each file is vibe-first, per Spencer's 2026-12-03 clarification:
+  "Sounds like" genre tags, then a Vibe section trimmed to the
+  sentences that describe sound, mood, energy and tempo (chart
+  trivia and recording history are dropped), then one brief Facts
+  line (album, year) and the source URL. A song article is used
+  when one exists, else the artist's article, marked as such; a
+  page that is not the song (a colour, a film, a disambiguation
+  page) is rejected and the song is skipped, never given a wrong
+  overview.
+- `./run.sh fetch-overviews [limit]` (menu choice 9) fetches only
+  songs with no cached .txt, so a re-run is cheap and deleting a
+  .txt is how a song gets re-fetched; `--limit N` backfills in
+  chunks. Fetches are polite (descriptive User-Agent, 0.5s
+  between Wikipedia requests, 1s before MusicBrainz) and
+  fail-soft: offline, rate-limited, or article-less songs are
+  skipped and counted, never crash the run, never block tagging.
+  Fetching writes only .txt files; it never touches a playlist.
+- When AI tagging runs, a track with an overview gets its vibe
+  notes in the tagging prompt ("Vibe notes (sound, mood and
+  energy — use these to place each song on the energy curve)"),
+  and the instructions say to use them to judge energy and mood,
+  with facts like year secondary. The tag signature covers the
+  overview text, so a song is re-tagged when its overview appears
+  or changes; a song without one tags exactly as before. The
+  prompt version bumped to 3, retiring v2 tags on the next AI
+  Flow run (a one-time re-tag, fail-soft and time-budgeted).
+- Overviews are on by default and toggleable: Settings
+  .ai_overviews, --ai-overviews / --no-ai-overviews,
+  SETER_AI_OVERVIEWS, and menu Options choice 19, saved as the
+  ai-overviews-off marker file (the default is on, so the marker
+  only exists to turn them off). The Options page now shows all
+  nineteen choices.
+- Tests: 818 pass (777 + 41 new: 35 in tests/test_song_overviews.py,
+  4 in tests/test_ai_tags.py, 2 in tests/test_menu_full_options.py):
+  slug folding and capping, vibe sentences winning over chart
+  trivia with a first-sentences fallback, the vibe-first file
+  format with facts brief and the artist fallback marked, the
+  store roundtrip and atomic writes, the fetch chain (song
+  article, title fallbacks, disambiguation skipped, non-song page
+  rejected, artist fallback, offline as None, MusicBrainz failure
+  still building an overview, polite delays taken), the backfill
+  (cached skipped, same song fetched once, limit caps, empty
+  artist/title skipped, a fetcher bug counted not fatal), a CLI
+  fetch-overviews run against a local HTTP server standing in for
+  both APIs, the --ai-overviews flag / env / garbage-env rules,
+  the tagger sending vibe notes to fm and re-tagging when an
+  overview appears (and not when overviews are off), the prompt
+  unchanged without overviews, and the Options 19 toggle plus its
+  env override refusal. A mutation check on a copy (vibe picking
+  returning the whole extract, the prompt ignoring overviews)
+  fails 3 of the new tests. A live smoke test against the real
+  Wikipedia + MusicBrainz APIs fetched Coldplay - Yellow correctly
+  (alternative rock / britpop / rock, mood sentence kept) and
+  skipped a fake song gracefully.
+- Still unproven on a Mac: the fetch and a real AI Flow run with
+  overviews have only been exercised here against fixture
+  libraries and the live APIs, not a real library. Nothing about
+  shuffle, Rediscover, dedupe, undo, restore, Flow ordering, the
+  daily run, or the bridge changed.
+
 ## 2026-12-03 — EXPERIMENTAL: Flow skips songs played in the last N days, so a Flow set is fresh instead of a replay (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

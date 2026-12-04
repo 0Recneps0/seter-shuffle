@@ -55,3 +55,11 @@ class Settings:
     ai_blend: float = 0.6  # weight of the AI energy vs the heuristic, 0..1
     ai_mood_cost: int = 4  # extra walk cost for an unrelated mood, 0 = off
     ai_batch_size: int = 20
+    # Song overviews for AI tagging (2026-12-04 experimental): when
+    # true, a track with a cached song-overviews/*.txt gets its vibe
+    # notes in the tagging prompt, so the model judges energy and
+    # mood from what the song sounds like. On by default: the
+    # overviews only exist if Spencer ran fetch-overviews, and a
+    # song without one tags exactly as before. Off means the tagger
+    # never reads the .txt files at all.
+    ai_overviews: bool = True

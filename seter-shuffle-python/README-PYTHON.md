@@ -19,6 +19,41 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-04: song overviews for the AI tagger, so it
+judges energy and mood from what a song sounds like instead of
+guessing from a bare title (not stable, not installed anywhere,
+on top of the v3.5 stable tree plus exp-2026-12-03.1). Spencer
+asked for it 2026-12-03: the on-device model cannot search the
+web, so give it a .txt per song with a brief overview from an
+online source. `./run.sh fetch-overviews [limit]` (menu choice 9)
+fetches them from Wikipedia's REST summary API plus MusicBrainz
+genre tags, both key-free, into the AI state dir's song-overviews/,
+one file per artist - title slug, only for songs with no cached
+.txt; `--limit N` backfills in chunks. Each file is vibe-first:
+Sounds like (genre tags), then a Vibe section trimmed to the
+sentences that describe sound, mood, energy and tempo, then one
+brief Facts line (album, year) and the source URL. A song article
+is used when one exists, else the artist's article (marked as
+such); a page that is not the song (a colour, a film) is rejected
+and the song is skipped, never given a wrong overview. When AI
+tagging runs, a track with an overview gets its vibe notes in the
+tagging prompt as Flow-sequencing context, and its tag signature
+covers the overview text, so a song is re-tagged when its overview
+appears or changes; a song without one tags exactly as before, and
+the prompt version bumped to 3, retiring v2 tags. Overviews are on
+by default and toggleable: Settings.ai_overviews, --ai-overviews /
+--no-ai-overviews, SETER_AI_OVERVIEWS, and menu Options choice 19
+(saved as the ai-overviews-off marker file). Offline, rate-limited,
+or article-less fetches skip that song and move on; fetching never
+touches a playlist. Mac spot check if he wants it: `./run.sh
+fetch-overviews 5`, read one .txt, then `./run.sh flowPreview`
+with AI on and check the tags land. Still unproven on a Mac until
+a real fetch and a real Flow run through it. Nothing else in this
+build changes: only song_overviews.py (new), ai_tags.py,
+settings.py, cli.py, run.sh, three test files (one new, two
+updated), and the docs were touched, no bridge, rediscover,
+shuffle, flow, or installer file.
+
 EXPERIMENTAL 2026-12-03.1: Flow skips songs played in the last N days,
 so a Flow set is fresh instead of a replay of what he just heard
 (not stable, not installed anywhere, on top of the v3.5 stable
@@ -269,7 +304,8 @@ EXPERIMENTAL 2026-11-20.6: full Options page + colored menu banner
 (not stable, not installed anywhere, on top of the 2026-11-20.5
 experimental staging). The Options submenu (menu choice 8) now
 lists everything he might want to change, grouped with current
-values, 18 entries, 0 back: AI tagging, AI blend (0.0-1.0,
+values, 19 entries, 0 back: AI tagging, song overviews for AI
+(default on, entry 19 toggles them), AI blend (0.0-1.0,
 default 0.6), AI mood cost (0-10, default 4), Flow size (10-200
 songs, default 50), Flow pool (0-1000, default 400, 0 = no cap),
 Flow shape (arc/rise/fall/wave, default arc, entry 17 cycles
@@ -1170,7 +1206,7 @@ edit `run.sh` if you want different ones baked in.
 
 ## What was actually tested, and what was not
 
-Tested here, for real (777 tests, all passing):
+Tested here, for real (818 tests, all passing):
 
 ```bash
 python3 -m unittest discover -s tests -v

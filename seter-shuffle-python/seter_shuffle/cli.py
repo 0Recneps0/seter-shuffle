@@ -21,6 +21,13 @@ Commands:
                        (writes only schema files; changes nothing else).
                        Turn AI on for Flow with --ai, SETER_AI=1, or by
                        creating ~/Documents/SeTeRShuffle/ai-enabled.
+  fetch-overviews      Fetch song overviews (Wikipedia + MusicBrainz,
+                       key-free) for library songs with no cached
+                       .txt, into <ai dir>/song-overviews/. Vibe-first
+                       notes the AI tagger reads as context, so it
+                       judges energy and mood from what a song sounds
+                       like. Skips cached songs, skips failures, never
+                       touches a playlist; --limit caps the fetch.
   audit                Tag-coverage audit of a library dump (changes
                        nothing; tells a real BPM gap from a dump bug)
   record-history       Append picked IDs to a Rediscover history file
@@ -95,6 +102,7 @@ from .rediscover import (
 )
 from .settings import Settings
 from .shuffle import shuffle_summary, shuffle_tracks
+from .song_overviews import OverviewStore, fetch_missing_overviews
 from .tracks import Track, dump_now, load_library, split_duplicates
 from .validate import validate_backup_file, validate_order_file
 
@@ -176,6 +184,12 @@ def _add_settings(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ai-mood-cost", type=int, default=None,
                         help="extra Flow walk cost for an unrelated mood, 0 = off")
     parser.add_argument("--ai-batch-size", type=int, default=None)
+    parser.add_argument(
+        "--ai-overviews", action=argparse.BooleanOptionalAction, default=None,
+        help="Flow: send a song's cached overview .txt to the tagger as "
+        "vibe context (default: on; SETER_AI_OVERVIEWS also sets it; "
+        "--no-ai-overviews tags from metadata alone)",
+    )
     parser.add_argument("--ai-dir", default=None,
                         help="folder for the AI tag cache and schemas "
                         "(default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
@@ -321,6 +335,11 @@ def _settings_from(args: argparse.Namespace) -> Settings:
             else _env_int("SETER_AI_MOOD_COST", 0, 10, base.ai_mood_cost)
         ),
         "ai_batch_size": getattr(args, "ai_batch_size", None),
+        "ai_overviews": (
+            args.ai_overviews
+            if getattr(args, "ai_overviews", None) is not None
+            else _env_flag("SETER_AI_OVERVIEWS")
+        ),
     }
     for key, value in mapping.items():
         if value is not None:
@@ -378,6 +397,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="check that `fm` AI tagging works on this Mac (changes nothing)",
     )
     p.add_argument("--ai-dir", default=None, help="folder for the schema files")
+
+    p = sub.add_parser(
+        "fetch-overviews",
+        help="fetch song overviews for songs with no cached .txt "
+        "(Wikipedia + MusicBrainz, key-free; writes only .txt files)",
+    )
+    _add_common(p)
+    p.add_argument("--ai-dir", default=None,
+                   help="folder for the song-overviews cache "
+                   "(default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
+    p.add_argument("--limit", type=int, default=None,
+                   help="fetch at most N songs this run (default: no cap)")
 
     p = sub.add_parser("flow", help="Flow ordering (IDs only)")
     _add_common(p)
@@ -485,6 +516,19 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.command == "fetch-overviews":
+        tracks = load_library(args.library)
+        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+        store = OverviewStore(ai_dir / "song-overviews")
+        stats = fetch_missing_overviews(tracks, store, limit=args.limit)
+        print(
+            f"Song overviews: {stats['fetched']} fetched, "
+            f"{stats['cached']} already cached, {stats['failed']} failed "
+            f"(no article or offline), {stats['skipped']} skipped "
+            f"({stats['checked']} checked)."
+        )
+        return 0
+
     if args.command == "ai-selftest":
         ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
         return 0 if selftest(FmClient(ai_dir)) else 1
@@ -661,11 +705,18 @@ def _run(args: argparse.Namespace) -> int:
         tagger = None
         if settings.ai_enabled:
             ai_dir = Path(args.ai_dir) if getattr(args, "ai_dir", None) else default_ai_dir()
+            overview_store = (
+                OverviewStore(ai_dir / "song-overviews")
+                if settings.ai_overviews
+                else None
+            )
             tagger = FlowTagger(
                 TagCache(ai_dir / "ai-tags.json"),
                 FmClient(ai_dir),
                 batch_size=settings.ai_batch_size,
                 time_budget=float(os.environ.get("SETER_AI_BUDGET", "600")),
+                overviews=overview_store,
+                overviews_enabled=settings.ai_overviews,
             )
         ordered, flow_energies, eligible = prepare_flow(
             tracks, settings, rng, tagger=tagger

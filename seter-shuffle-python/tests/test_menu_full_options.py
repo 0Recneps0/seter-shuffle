@@ -1,11 +1,11 @@
 """Tests for the v3.0.11 exp 2026-11-20.6 Options page: the submenu
-now lists everything Spencer might want to change (18 entries,
+now lists everything Spencer might want to change (19 entries,
 grouped), and run.sh got a colored ASCII banner for the main menu.
 
 Design, so the tests pin the right contract:
 
   * Options (menu choice 8), grouped display with current values,
-    then numbered choices 1-16, 0 back:
+    then numbered choices 1-19, 0 back:
       1  AI tagging for Flow (toggle, already existed)
       2  AI blend, 0.0-1.0, default 0.6 (SETER_AI_BLEND, ai-blend)
       3  AI mood cost, 0-10, default 4 (SETER_AI_MOOD_COST, ai-mood-cost)
@@ -36,6 +36,10 @@ Design, so the tests pin the right contract:
          SETER_FLOW_SHAPE, flow-shape)
       18 Flow skip recent, 0-90 days, default 0 = off
          (SETER_FLOW_SKIP_RECENT_DAYS, flow-skip-recent-days)
+      19 Song overviews for AI tagging (toggle, default ON,
+         SETER_AI_OVERVIEWS, ai-overviews-off marker file;
+         on means a cached song-overviews/*.txt reaches the
+         tagger as vibe context, off means it never does)
     All files live under the settings dir (same dir as
     ai-enabled). An env var already set wins over the file, and
     the menu says so instead of pretending a change took effect.
@@ -106,6 +110,9 @@ FULL_FUNCS = [
     "options_ai_on",
     "options_ai_env_set",
     "options_set_ai",
+    "options_overviews_on",
+    "options_overviews_env_set",
+    "options_set_overviews",
     "options_split_collabs_on",
     "options_set_split_collabs",
     "options_probe_max_age",
@@ -538,7 +545,7 @@ class FullOptionsPersistTests(unittest.TestCase):
 
 
 class MenuFullOptionsTests(unittest.TestCase):
-    def test_submenu_shows_all_eighteen_choices_grouped(self):
+    def test_submenu_shows_all_nineteen_choices_grouped(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, err, rc = _run_full_script("menu_options\n", "0\n", Path(tmp))
             self.assertEqual(rc, 0, err)
@@ -563,11 +570,13 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "16) Toggle dedupe match (song/id)",
                 "17) Cycle Flow shape (arc/rise/fall/wave)",
                 "18) Set Flow skip recent (0-90 days, 0 = off)",
+                "19) Toggle song overviews for AI tagging",
                 "0) Back",
             ):
                 self.assertIn(label, out)
             for value in (
                 "AI tagging for Flow: OFF",
+                "Song overviews for AI: ON",
                 "AI blend: 0.6 (0-1)",
                 "AI mood cost: 4 (0-10",
                 "Flow size: 50 songs (10-200)",
@@ -700,6 +709,41 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "7\n",
             )
             self.assertGreaterEqual(out.count("18) Set Flow skip recent"), 4)
+
+    def test_submenu_toggles_song_overviews_at_19(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                "menu_options\n",
+                "19\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("Song overviews for AI tagging are now OFF.", out)
+            self.assertIn("Song overviews for AI: OFF", out)
+            self.assertTrue((tmp / "ai-overviews-off").exists())
+            # Toggling again flips them back and removes the marker.
+            out, _, rc = _run_full_script(
+                "menu_options\n",
+                "19\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("Song overviews for AI tagging are now ON.", out)
+            self.assertFalse((tmp / "ai-overviews-off").exists())
+
+    def test_submenu_overviews_env_override_refuses_toggle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, err, rc = _run_full_script(
+                "load_persisted_options\nmenu_options\n",
+                "19\n0\n",
+                Path(tmp),
+                extra_env={"SETER_AI_OVERVIEWS": "0"},
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("SETER_AI_OVERVIEWS=0 in the environment", out)
+            self.assertNotIn("are now", out)
+            self.assertFalse((Path(tmp) / "ai-overviews-off").exists())
 
     def test_submenu_cycles_flow_shape_at_17(self):
         with tempfile.TemporaryDirectory() as tmp:

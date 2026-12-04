@@ -189,8 +189,10 @@ class ShufflePreviewWiringTests(unittest.TestCase):
     def test_preview_skips_lock(self) -> None:
         # Read-only commands skip the single-run lock (see
         # test_run_lock.py, which pins the same list).
+        # fetch-overviews is read-only for Music too: it only
+        # writes song-overviews/*.txt, so it skips the lock as well.
         self.assertIn(
-            "audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily) ;;",
+            "audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews) ;;",
             RUN_TEXT,
         )
 
