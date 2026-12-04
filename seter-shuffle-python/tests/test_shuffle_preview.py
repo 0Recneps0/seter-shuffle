@@ -191,8 +191,9 @@ class ShufflePreviewWiringTests(unittest.TestCase):
         # test_run_lock.py, which pins the same list).
         # fetch-overviews is read-only for Music too: it only
         # writes song-overviews/*.txt, so it skips the lock as well.
+        # sync-status is read-only too: it only counts cloud statuses.
         self.assertIn(
-            "audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews) ;;",
+            "audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|options-page|options-state|options-set|sync-status) ;;",
             RUN_TEXT,
         )
 

@@ -7,6 +7,72 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-04 — EXPERIMENTAL: post-daily iCloud sync progress bar, so he knows when it is safe to open Music on his phone (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 and the 2026-12-04 song overviews (783486a9),
+daily self-heal (4477122a) and HTML Options page (77c3c17a).
+
+What changed, nothing else:
+- After `run.sh daily` finishes applying changes, run.sh polls the
+  Music app and shows a live terminal progress bar until the library
+  is fully synced, then prints "library fully synced, safe to use
+  your phone" and sends that as a notification. The bar counts
+  tracks still in a waiting/uploading cloud state (new read-only
+  AppleScript bridge/sync-status.applescript prints one JSON
+  object: icloud_library, total, pending, waiting, uploading,
+  unknown, synced) and reports synced/total in a 30-wide bar,
+  polling every 10 seconds.
+- Honest limit: Music exposes no "sync in progress" flag to
+  scripting, so the pending count is the measurable part, and
+  playlist-order sync has no direct signal. Once pending hits
+  zero the bar waits one short settle window (default 90s, still
+  polling, so a count that climbs again resumes the bar) before
+  declaring synced.
+- Edges: if iCloud Music Library looks off (every track unknown),
+  it says so once and skips the bar; if sync stalls, it times out
+  after 15 minutes and reports the partial state instead of hanging;
+  if the daily run changed nothing, a single line is printed
+  instead of a bar; Ctrl-C ends the wait as partial, never a crash.
+  Fail-soft is mandatory: the lock is released before the bar
+  (holding it up to 15 minutes would refuse a manual run started
+  during the wait), the bar call is guarded under set -e, every
+  outcome is logged, and on any error it logs and prints a plain
+  status line instead. Dry runs exit before the bar (nothing
+  applied). SETER_NO_SYNC_BAR=1 skips the bar after a daily run.
+- `./run.sh sync-status` (main menu choice 11) prints the same
+  one-shot status without waiting, returns early before the
+  library dump (it never needs one, and a dump failure must never
+  hide a sync answer), takes no lock, and always exits 0 like
+  daily-status: a pending sync is not a failure of the command.
+  The module's own exit codes (0 synced / 1 pending / 2 skipped /
+  3 unavailable) are available with --once. Poll/timeout/settle
+  are tunable with --poll-seconds/--timeout-seconds/--settle-seconds
+  or SETER_SYNC_POLL_SECONDS/SETER_SYNC_TIMEOUT_SECONDS/
+  SETER_SYNC_SETTLE_SECONDS (CLI wins over env wins over defaults).
+- Fixed along the way: the printed menu list had 11 %s for 12
+  args, so "0) Quit" printed on a second printf pass followed by
+  ten blank lines. It now has 13 %s for 13 args (title + 11
+  choices + quit), and choice 11 is listed.
+- Tests: 919 pass (868 + 43 new in tests/test_sync_progress.py,
+  covering parsing, rendering, the bridge query, the wait loop
+  including settle/climb/timeout/iCloud-off/empty/Ctrl-C/tty vs
+  non-tty, one-shot exit codes and main() end-to-end against a
+  stub osascript, and 8 new in tests/test_sync_bar.py, covering
+  the real run.sh sync-status command against a fake install tree
+  with a stub osascript, the lock skip, menu choice 11, and the
+  daily-block wiring). A mutation check flipping the pending==0
+  gate fails 8 of the new tests plus 1 error. bash -n clean on
+  run.sh.
+- Known limits: the AppleScript is UNVERIFIED ON A MAC until
+  Spencer runs it (the bridge cannot run on this Linux VM); the
+  bar measures cloud-status counts, not playlist-order sync, and
+  the settle window is the only guard for that. Mac spot check if
+  he wants it: install the build, run `./run.sh sync-status`, run
+  a daily, watch the bar, and confirm the "safe to use your phone"
+  line appears.
+
 ## 2026-12-04 — EXPERIMENTAL: HTML Options page with real buttons, same 19 settings as the terminal Options submenu (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

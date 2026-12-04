@@ -1195,6 +1195,30 @@ daily_selfheal() {
   return 0
 }
 
+# ---- post-daily iCloud sync bar (EXPERIMENTAL 2026-12-04) ----------
+# After the daily run applies new playlist orders, iCloud Music
+# Library still has to carry them to the phone and the web, and
+# opening Music on the phone meanwhile can duplicate songs. The
+# bar polls the sync-status bridge (cloud status counts, the only
+# sync signal Music exposes to scripting) and prints a live
+# progress bar until the library is fully synced, ending with
+# "library fully synced, safe to use your phone". It is read-only
+# and can never break the daily run: the caller guards the call,
+# and every outcome (synced, partial, skipped, unavailable) is a
+# plain status, never fatal. Exit codes: 0 synced, 1 still
+# syncing after the cap, 2 iCloud looks off, 3 bridge unreadable.
+# SETER_NO_SYNC_BAR=1 skips the bar (one line says so). Timing
+# knobs (same names the Python module reads):
+# SETER_SYNC_POLL_SECONDS, SETER_SYNC_TIMEOUT_SECONDS,
+# SETER_SYNC_SETTLE_SECONDS.
+sync_bar() {
+  if [ -n "${SETER_NO_SYNC_BAR:-}" ]; then
+    echo "sync bar skipped (SETER_NO_SYNC_BAR=1); check with ./run.sh sync-status"
+    return 0
+  fi
+  "$PY" -m seter_shuffle.sync_progress --bridge "$BRIDGE/sync-status.applescript"
+}
+
 # Bare ./run.sh opens the interactive menu when stdin is a
 # terminal (v3.0.11 exp 2026-11-20.3): double-clicking the
 # script or running it with no arguments should land in the
@@ -1208,9 +1232,9 @@ else
   CMD="${1:-}"
 fi
 case "$CMD" in
-  audit|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|options-page|options-state|options-set) ;;
+  audit|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
   *)
-    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|options-page [port]|options-state|options-set <key> <value>} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -1278,7 +1302,7 @@ acquire_lock() {
 # itself below: a dry run must skip the lock, and a refusal must
 # say DAILY SKIPPED, which the generic refusal cannot.
 case "$CMD" in
-  audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|options-page|options-state|options-set) ;;
+  audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
   *)
     if ! acquire_lock "run.sh $CMD"; then
       echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
@@ -1807,6 +1831,26 @@ if [ "$CMD" = "daily" ]; then
   log "daily rediscover done"
 
   log "daily run done for '$PLAYLIST'"
+  # Sync bar (EXPERIMENTAL 2026-12-04): the playlists are applied
+  # and verified, so the lock is released first: the bar only
+  # reads cloud status, and holding the lock while it polls (up
+  # to 15 min) would refuse a manual run started during the wait.
+  # The bar can never break the daily run: its call is guarded,
+  # and any outcome is logged, not fatal. A second notification
+  # goes out only when the library is fully synced, which is the
+  # "safe to use your phone" signal.
+  release_lock
+  sync_bar_status=0
+  sync_bar || sync_bar_status=$?
+  case "$sync_bar_status" in
+    0) log "sync bar: library fully synced, safe to use your phone" ;;
+    1) log "sync bar: sync still in progress after the wait; check with ./run.sh sync-status" ;;
+    2) log "sync bar: skipped (iCloud Music Library looks off)" ;;
+    *) log "sync bar: unavailable (could not read sync status)" ;;
+  esac
+  if [ "$sync_bar_status" = "0" ]; then
+    notify "SeTeR Shuffle: library fully synced, safe to use your phone"
+  fi
   notify "SeTeR Shuffle daily run done for $PLAYLIST"
   exit 0
 fi
@@ -1908,6 +1952,22 @@ if [ "$CMD" = "daily-status" ]; then
   exit 0
 fi
 # ---- end daily-status --------------------------------------------------
+
+# ---- sync status (exp-2026-12-04) --------------------------------------
+# One-shot iCloud sync check: the same status the post-daily bar
+# polls, without waiting. Returns early like daily-status, before
+# the library dump: it never needs a dump (the sync-status bridge
+# reads cloud status directly), and a dump failure must never
+# hide a sync answer. Read-only, takes no lock, and always
+# exits 0 like daily-status: a pending sync is not a failure of
+# the command.
+if [ "$CMD" = "sync-status" ]; then
+  log "sync-status (no Music changes)"
+  "$PY" -m seter_shuffle.sync_progress --once --bridge "$BRIDGE/sync-status.applescript" || true
+  log "sync-status done; nothing was applied"
+  exit 0
+fi
+# ---- end sync-status ----------------------------------------------------
 
 # ---- options page plumbing (exp-2026-12-04) ---------------------------
 # The Options page is the same 19 settings as the terminal Options
@@ -3143,7 +3203,7 @@ menu_options() {
 if [ "$CMD" = "menu" ]; then
   while true; do
     print_banner
-    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
       "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  2) Rediscover${C_RESET:-}" \
@@ -3155,6 +3215,7 @@ if [ "$CMD" = "menu" ]; then
       "${C_BOLD_CYAN:-}  8) Options${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  9) Fetch song overviews (for AI tagging)${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  10) Options in browser${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  11) Check iCloud sync status${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
     printf 'Choice: '
     read -r choice || exit 0
@@ -3225,6 +3286,9 @@ if [ "$CMD" = "menu" ]; then
         ;;
       10)
         bash "$ROOT/run.sh" options-page || notify "SeTeR Shuffle: options page failed"
+        ;;
+      11)
+        bash "$ROOT/run.sh" sync-status || notify "SeTeR Shuffle: sync status check failed"
         ;;
       0|q|quit)
         exit 0

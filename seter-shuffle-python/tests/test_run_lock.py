@@ -106,7 +106,7 @@ class WiringTests(unittest.TestCase):
 
     def test_run_sh_locks_mutating_commands_only(self):
         text = (ROOT / "run.sh").read_text(encoding="utf-8")
-        self.assertIn("audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews) ;;", text)
+        self.assertIn("audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|options-page|options-state|options-set|sync-status) ;;", text)
         self.assertIn('acquire_lock "run.sh $CMD"', text)
         self.assertIn("trap 'rm -rf \"$WORK\"; release_lock' EXIT", text)
 

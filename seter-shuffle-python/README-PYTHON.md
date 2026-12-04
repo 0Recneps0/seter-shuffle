@@ -19,6 +19,43 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-04: the post-daily iCloud sync progress bar
+(not stable, not installed anywhere, on top of the v3.5 stable tree
+plus exp-2026-12-03.1 and the 2026-12-04 song overviews, daily
+self-heal and HTML Options page). Spencer asked for it 2026-12-03:
+after the daily run finishes, show when the library is fully
+synced, because iCloud sync takes a while and using Apple Music on
+his phone meanwhile dupes everything. When the daily run finishes
+applying changes, run.sh now polls the Music app and shows a live
+terminal progress bar until every track has left the
+waiting/uploading cloud states, then prints "library fully synced,
+safe to use your phone" and sends that as a notification. A new
+read-only AppleScript (bridge/sync-status.applescript) counts the
+tracks still waiting/uploading and prints one JSON object; the
+Python side (seter_shuffle/sync_progress.py) polls it every 10
+seconds, caps the wait at 15 minutes, and then waits one short
+settle window (90 seconds, still polling) before declaring the
+library synced, because Music exposes no "sync in progress" flag
+and playlist order has no direct sync signal. If iCloud Music
+Library looks off, it says so once and skips the bar; if sync
+stalls past the cap, it reports the partial state instead of
+hanging; if the daily run changed nothing, a single line is
+printed instead of a bar. The bar can never break the daily run:
+the lock is released first, the bar call is guarded, and on any
+error it logs and prints a plain status line. `./run.sh
+sync-status` (main menu choice 11) prints the same one-shot
+status without waiting, and SETER_NO_SYNC_BAR=1 skips the bar
+after a daily run. Nothing else in this build changes: only
+bridge/sync-status.applescript (new), seter_shuffle/sync_progress.py
+(new), run.sh, tests/test_sync_progress.py (new),
+tests/test_sync_bar.py (new), tests/test_run_lock.py and
+tests/test_shuffle_preview.py (lock-list pins updated), and the docs
+were touched. Mac spot check if he wants it: install the build,
+run `./run.sh sync-status`, run a daily, watch the bar, and confirm
+the "safe to use your phone" line appears. The AppleScript is
+UNVERIFIED ON A MAC until he runs it; the Python polling and bar
+logic has real unit tests with a mocked bridge, 919 tests pass here.
+
 EXPERIMENTAL 2026-12-04: the Options page, the same 19 settings as
 the terminal Options submenu as an HTML page with real buttons,
 toggles, dropdowns and number inputs (not stable, not installed
