@@ -7,6 +7,66 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-04 — EXPERIMENTAL: HTML Options page with real buttons, same 19 settings as the terminal Options submenu (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 and the 2026-12-04 song overviews (783486a9)
+and daily self-heal (4477122a).
+
+What changed, nothing else:
+- `./run.sh options-page [port]` (main menu choice 10) serves the
+  Options page on 127.0.0.1 only (default port 8901, next free
+  port if busy), prints the URL and opens it in his browser;
+  Ctrl-C stops it. A small standard-library-only server
+  (seter_shuffle/options_page.py, ThreadingHTTPServer, no
+  internet, no extra dependencies) serves one page with real
+  toggles, dropdowns, number inputs and buttons for all 19
+  settings, grouped AI + Flow / Shuffle / Rediscover / Dedupe +
+  probes, each with a plain one-line description.
+- The page never touches a settings file: it reads through
+  `run.sh options-state` (one JSON object, all 19 settings with
+  value and env_locked) and writes through `run.sh options-set
+  <key> <value>` (one OK/ERROR line, exit 0/1), which use the same
+  getters, validators and setters as the menu, so the page and the
+  menu always agree. The terminal Options menu is untouched and
+  still offers all 19 entries.
+- Env overrides still win: a setting whose SETER_* var was set
+  before the process started shows as locked on the page and a
+  change is refused, exactly like the menu. The server scrubs
+  every SETER_* option var from the environment it hands to run.sh
+  children (run.sh exports file values into its children's env)
+  and re-adds only the user's real overrides from
+  SETER_OPTIONS_PAGE_OVERRIDES, built by run.sh from the
+  OPTIONS_*_ENV_SET markers, so a file value never masquerades as
+  an override. The playlist rows use the Music playlist list when
+  available (SETER_MENU_LIST_FILE is the test hook) and fall back
+  to typed names; options-page, options-state and options-set skip
+  the single-run lock like the menu (they touch no playlist).
+- Fixed along the way: the song-overviews toggle could never work
+  in a real run.sh invocation. options_overviews_env_set checked
+  the VALUE of SETER_AI_OVERVIEWS, and load_persisted_options
+  always exports it (0/1) from the marker file when the env was
+  not set, so the menu's choice 19 and options-set always
+  reported "set by SETER_AI_OVERVIEWS=1 in the environment" and
+  never toggled. It now checks the
+  OPTIONS_AI_OVERVIEWS_ENV_SET marker, like the other 18
+  settings. The existing overviews/menu tests never saw it
+  because they call menu_options without load_persisted_options.
+- Tests: 868 pass (830 + 38 new in tests/test_options_page.py, and
+  two lock-list pins updated in tests/test_run_lock.py and
+  tests/test_shuffle_preview.py): options-state reports all 19
+  defaults with correct types and clean JSON stdout, options-set
+  round-trips toggles/numbers/enums/playlists and rejects bad
+  values, unknown keys and env-locked changes without touching
+  the file, menu changes show up in options-state and vice versa,
+  the server serves the page and all 19 settings, POSTs round-trip
+  to the files on disk and reject bad/env-locked values, a
+  file-exported SETER_* var is scrubbed and not treated as an
+  override, playlists come from the fixture or report unavailable,
+  and the real options-page command serves the page. A mutation
+  check reverting the overviews fix fails the two overviews tests.
+
 ## 2026-12-04 — EXPERIMENTAL: daily self-heal, so a dropped launchd schedule repairs itself on the next manual run (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

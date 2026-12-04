@@ -19,6 +19,46 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-04: the Options page, the same 19 settings as
+the terminal Options submenu as an HTML page with real buttons,
+toggles, dropdowns and number inputs (not stable, not installed
+anywhere, on top of the v3.5 stable tree plus exp-2026-12-03.1 and
+the 2026-12-04 song overviews and daily self-heal). Spencer asked
+for it 2026-12-03: the numbered terminal menu is hard to read, so
+make the Options section clearer, maybe with actual buttons.
+`./run.sh options-page [port]` (main menu choice 10) starts a small
+standard-library-only server on 127.0.0.1 (default port 8901, next
+free port if busy), prints the URL and opens it in his browser; the
+server stops with Ctrl-C. The page groups the settings (AI + Flow /
+Shuffle / Rediscover / Dedupe + probes) with a plain one-line
+description next to every control, and changes save as they are
+made. The page never reads or writes a settings file itself: it
+reads through `./run.sh options-state` (all 19 settings as one JSON
+object) and writes through `./run.sh options-set <key> <value>`,
+which use the same getters, validators and setters as the menu, so
+the page and the menu always agree and nothing changes semantics;
+the terminal Options menu is untouched. An env var set before the
+process started still wins: the setting shows as locked on the page
+and a change is refused, exactly like the menu. The server scrubs
+every SETER_* option var from the environment it hands to run.sh
+children (run.sh exports file values into its children's env) and
+re-adds only the user's real overrides, so a file value never
+masquerades as an override. The playlist rows use the Music playlist
+list when available and fall back to typed names. No internet, no
+extra dependencies. Mac spot check if he wants it: open the page,
+flip a toggle, confirm the menu shows the same value, and confirm
+an env-locked setting shows locked when a SETER_* var is set.
+Fixed along the way: the song-overviews toggle (menu choice 19 and
+options-set) could never work in a real run.sh invocation, because
+options_overviews_env_set checked the VALUE of SETER_AI_OVERVIEWS
+and load_persisted_options always exports it (0/1) from the marker
+file; it now checks the OPTIONS_AI_OVERVIEWS_ENV_SET marker, like
+the other 18 settings. Nothing else in this build changes: only
+seter_shuffle/options_page.py (new), run.sh,
+tests/test_options_page.py (new), tests/test_run_lock.py and
+tests/test_shuffle_preview.py (lock-list pins updated), and the docs
+were touched.
+
 EXPERIMENTAL 2026-12-04: song overviews for the AI tagger, so it
 judges energy and mood from what a song sounds like instead of
 guessing from a bare title (not stable, not installed anywhere,
