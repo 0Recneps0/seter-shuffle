@@ -1112,6 +1112,62 @@ load_persisted_options() {
 }
 load_persisted_options
 
+# ---- daily self-heal (exp-2026-12-04) ------------------------------
+# The 8am launchd job com.seter.python.daily fired Nov 2, 4 and 7
+# 2026, then never again: the plist sat there looking fine while
+# the job was not loaded, so nothing ran and nobody noticed until
+# Spencer said he always runs it manually. A plist on disk is not
+# a loaded job. On every interactive manual invocation, check
+# whether the job is loaded; if the plist exists but the job is
+# not loaded, reload it (same bootout then bootstrap/load
+# sequence setup-python.sh uses) and verify. Fail-soft is
+# mandatory: this runs before the lock, so any error here must
+# never break the run that follows. It logs to the log file only,
+# never to stdout (report commands print to stdout), and it logs
+# nothing at all when the job is already loaded. Skipped when:
+# stdin is not a terminal (launchd, scripts, pipes), a locked
+# parent already holds the run (daily.sh children, self-probe
+# children), launchctl is missing (not macOS), the plist is
+# missing (nothing to reload; re-run setup-python.sh), the
+# command is daily-status (read-only: it reports, never repairs),
+# or SETER_NO_DAILY_SELFHEAL=1. SETER_DAILY_SELFHEAL_FORCE=1 is
+# a test-only override for the terminal gate. Never touches the
+# v2.6 job com.seter.daily or any other job.
+DAILY_SELFHEAL_LABEL="com.seter.python.daily"
+daily_selfheal() {
+  [ "${SETER_NO_DAILY_SELFHEAL:-}" = "1" ] && return 0
+  [ "$CMD" = "daily-status" ] && return 0
+  [ -n "${SETER_LOCK_HELD:-}" ] && return 0
+  if [ -z "${SETER_DAILY_SELFHEAL_FORCE:-}" ]; then
+    [ -t 0 ] || return 0
+  fi
+  command -v launchctl >/dev/null 2>&1 || return 0
+  local plist_dir plist uid
+  plist_dir="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
+  plist="$plist_dir/$DAILY_SELFHEAL_LABEL.plist"
+  [ -f "$plist" ] || return 0
+  if launchctl list 2>/dev/null | grep -qF "$DAILY_SELFHEAL_LABEL"; then
+    return 0
+  fi
+  uid="$(id -u 2>/dev/null || echo "")"
+  if [ -n "$uid" ]; then
+    launchctl bootout "gui/$uid" "$plist" >/dev/null 2>&1 || launchctl unload "$plist" >/dev/null 2>&1 || true
+    if launchctl bootstrap "gui/$uid" "$plist" >/dev/null 2>&1; then
+      :
+    else
+      launchctl load "$plist" >/dev/null 2>&1 || true
+    fi
+  else
+    launchctl load "$plist" >/dev/null 2>&1 || true
+  fi
+  if launchctl list 2>/dev/null | grep -qF "$DAILY_SELFHEAL_LABEL"; then
+    printf '%s daily self-heal: %s was not loaded; reloaded it (plist %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$DAILY_SELFHEAL_LABEL" "$plist" >> "$LOG" 2>/dev/null || true
+  else
+    printf '%s daily self-heal: %s is not loaded and reload failed; re-run ./setup-python.sh (or: launchctl load %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$DAILY_SELFHEAL_LABEL" "$plist" >> "$LOG" 2>/dev/null || true
+  fi
+  return 0
+}
+
 # Bare ./run.sh opens the interactive menu when stdin is a
 # terminal (v3.0.11 exp 2026-11-20.3): double-clicking the
 # script or running it with no arguments should land in the
@@ -1131,6 +1187,10 @@ case "$CMD" in
     exit 2
     ;;
 esac
+
+# The daily self-heal runs before the lock: a repair here must
+# never stop the run, so the call itself is guarded too.
+daily_selfheal || true
 
 # ---- single-run lock (v3.0.11) ------------------------------------
 # Two runs touching Music at once (a manual run during the daily job, a

@@ -54,6 +54,30 @@ settings.py, cli.py, run.sh, three test files (one new, two
 updated), and the docs were touched, no bridge, rediscover,
 shuffle, flow, or installer file.
 
+EXPERIMENTAL 2026-12-04: the daily run heals its own schedule, so
+a dropped launchd job repairs itself instead of silently never
+firing again (not stable, not installed anywhere, on top of the
+v3.5 stable tree plus exp-2026-12-03.1 and the 2026-12-04 song
+overviews). The 8am job fired Nov 2, 4 and 7 2026, then never
+again, while the plist sat there looking fine; Spencer said he
+always runs it manually. Now every interactive manual run.sh
+invocation checks `launchctl list` for com.seter.python.daily,
+and if the plist exists but the job is not loaded, run.sh reloads
+it (same bootout then bootstrap/load sequence setup-python.sh
+uses) and verifies, logging the repair to run.log. Fail-soft: the
+check logs nothing when the job is loaded, logs to the file only
+(never stdout), and can never break the run that follows. It
+skips when stdin is not a terminal (launchd, scripts, pipes), when
+a locked parent holds the run, when launchctl or the plist is
+missing, and for daily-status, which stays read-only;
+SETER_NO_DAILY_SELFHEAL=1 opts out. It never touches the v2.6 job
+com.seter.daily or any other job. Mac spot check if he wants it:
+install the build, run `./run.sh daily-status`, boot the job out
+by hand, run anything in run.sh, and check daily-status again.
+Still unproven on a Mac until a real dropped job is repaired by a
+manual run. Nothing else in this build changes: only run.sh, one
+new test file, and the docs were touched.
+
 EXPERIMENTAL 2026-12-03.1: Flow skips songs played in the last N days,
 so a Flow set is fresh instead of a replay of what he just heard
 (not stable, not installed anywhere, on top of the v3.5 stable
@@ -1123,6 +1147,13 @@ Two things changed in exp-2026-11-26.1:
   reports the same thing on demand, plus the last daily run and its
   outcome from `daily.log`, the AI state, and the newest library
   manifest date.
+- **The daily schedule heals itself on manual runs.** Every
+  interactive run.sh invocation checks `launchctl list` for
+  `com.seter.python.daily`; if the plist exists but the job is not
+  loaded, run.sh reloads it (same sequence as the installer) and
+  logs the repair to run.log, so a dropped schedule repairs itself
+  the next time he runs anything by hand. It never breaks the run,
+  never prints to stdout, and never touches the v2.6 job.
 
 ## BPM is not attached to every song, and Flow now handles that
 
@@ -1206,7 +1237,7 @@ edit `run.sh` if you want different ones baked in.
 
 ## What was actually tested, and what was not
 
-Tested here, for real (818 tests, all passing):
+Tested here, for real (830 tests, all passing):
 
 ```bash
 python3 -m unittest discover -s tests -v

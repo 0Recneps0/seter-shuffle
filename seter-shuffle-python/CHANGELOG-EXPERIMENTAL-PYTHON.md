@@ -7,6 +7,58 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-04 — EXPERIMENTAL: daily self-heal, so a dropped launchd schedule repairs itself on the next manual run (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 and the 2026-12-04 song overviews (783486a9).
+
+What changed, nothing else:
+- The 8am job com.seter.python.daily fired Nov 2 08:08, Nov 4 08:52,
+  Nov 7 08:51 2026 (all late, the Mac asleep at 8am, ran on wake),
+  then never again; every run since is manual and works fine. The
+  plist is correct (8am, daily.sh, 'My New Sandwich Recipe') and
+  his Mac is still on stable v3.5, so the exp-2026-11-27.1 fix
+  never reached it. Why the job got unloaded after Nov 7 is
+  unknown, and a plist on disk is not a loaded job, so run.sh now
+  checks on every interactive manual invocation: if the plist
+  exists but `launchctl list` shows no com.seter.python.daily,
+  run.sh reloads it (same bootout then bootstrap/load sequence
+  setup-python.sh uses) and verifies, logging the repair to
+  run.log. If the reload fails it logs the exact setup re-run /
+  launchctl load command instead, and the run continues.
+- Fail-soft by construction: the check runs before the lock and
+  its call is guarded, every fallible step is guarded, it logs
+  nothing when the job is loaded, and it logs to the file only,
+  never to stdout (report commands print to stdout). It skips
+  when stdin is not a terminal (launchd, scripts, pipes), when a
+  locked parent holds the run (daily.sh children, self-probe
+  children), when launchctl or the plist is missing, and for
+  daily-status, which stays read-only; SETER_NO_DAILY_SELFHEAL=1
+  opts out, SETER_DAILY_SELFHEAL_FORCE=1 is a test-only override
+  for the terminal gate. It never touches the v2.6 job
+  com.seter.daily or any other job, and never unloads anything
+  except the known plist as part of the reload.
+- Tests: 830 pass (818 + 12 new in tests/test_daily_selfheal.py):
+  loaded means one list call and no log, unloaded is reloaded
+  (bootout, bootstrap, verify list) and the repair is logged,
+  bootstrap failure falls back to load, a failed reload is logged
+  and the run still exits 0, no launchctl / missing plist / lock
+  held / opt-out / no tty without the force override all skip
+  silently, daily-status never repairs (its own list call only),
+  the self-heal ships once in run.sh and touches no other job,
+  and the repair logs to the file only, never stdout. A mutation
+  check on a copy (self-heal returning early) fails 5 of the new
+  tests. run.sh passes `bash -n`.
+- Still unproven on a Mac: the repair has only been exercised
+  here against a stub launchctl, not a real dropped job. Mac spot
+  check: install the build, run `./run.sh daily-status`, boot the
+  job out by hand, run anything in run.sh, and check daily-status
+  again. The Dec 4 8am test still stands: something rewrote the
+  install + plist on his Mac Dec 3 22:16 PT (looks like a setup
+  re-run); if that re-loaded the job, Dec 4 8am fires on its own
+  and this fix is the backstop for the next time it drops.
+
 ## 2026-12-04 — EXPERIMENTAL: song overviews for the AI tagger, vibe-first, so Flow places songs from what they sound like (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
