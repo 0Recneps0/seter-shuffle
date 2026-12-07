@@ -521,6 +521,54 @@ def flow_arc_summary(energies: Sequence[int]) -> str | None:
     )
 
 
+def flow_arc_chart(energies: Sequence[int], width: int = 40, height: int = 8) -> list[str] | None:
+    """ASCII chart of a Flow order's energy arc, for previews only.
+
+    One marker per position bucket, top row highest energy, so the
+    shape of the whole order is visible at a glance instead of only
+    in the summary line's numbers. Songs sharing a column (a long
+    order in a narrow chart) show their highest energy, so a peak is
+    never hidden by bucketing. A flat order draws one horizontal
+    line on the middle row. It changes nothing: it only describes
+    an order already computed. Returns None for an empty order.
+    """
+    if not energies:
+        return None
+    width = max(1, int(width))
+    height = max(1, int(height))
+    n = len(energies)
+    columns: list[int | None] = [None] * width
+    for i, energy in enumerate(energies):
+        col = min(width - 1, i * width // n)
+        if columns[col] is None or energy > columns[col]:
+            columns[col] = energy
+    lo = min(energies)
+    hi = max(energies)
+    if lo == hi:
+        mid = height // 2
+        return [
+            "".join(
+                "█" if (energy is not None and row == mid) else " "
+                for energy in columns
+            ).rstrip()
+            for row in range(height)
+        ]
+    rows = []
+    for row in range(height):
+        band_lo = lo + (height - 1 - row) * (hi - lo) / height
+        band_hi = lo + (height - row) * (hi - lo) / height
+        line = []
+        for energy in columns:
+            if energy is None:
+                line.append(" ")
+            elif row == 0:
+                line.append("█" if band_lo <= energy <= band_hi else " ")
+            else:
+                line.append("█" if band_lo <= energy < band_hi else " ")
+        rows.append("".join(line).rstrip())
+    return rows
+
+
 def _arc_target(
     position: int, total: int, arc_lo: int | None, arc_hi: int | None,
     shape: str = "arc",

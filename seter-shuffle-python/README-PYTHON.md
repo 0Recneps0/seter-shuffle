@@ -19,6 +19,30 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-06: flowPreview draws the energy arc, not just
+its numbers (not stable, not installed anywhere, on top of the v3.5
+stable tree plus exp-2026-12-03.2). The one-line "Flow arc: N songs,
+energies lo..hi, starts X, peaks Y at #P, ends Z." summary tells him
+the numbers, but a flat first page still hid the shape of the whole
+order. Both `flow` and `flowPreview` now print an ASCII chart under
+that line: one marker per position bucket, top row highest energy,
+40 columns wide and 8 rows tall, so the rise and fall is visible at
+a glance. Songs sharing a column (a long order in a narrow chart)
+show their highest energy, so a peak is never hidden by bucketing,
+and a flat order draws one horizontal line on the middle row. It
+changes nothing: it only describes an order already computed, and
+`--quiet` still prints nothing. Mac test if he wants it:
+`./run.sh flowPreview` and read the chart under the summary line.
+Tests: 929 pass here (919 baseline + 10 new in
+tests/test_flow_arc_chart.py, covering the shape, flat and single
+song orders, bucketed peaks, dimensions, the CLI output, and the
+chart drawn from prepare_flow's own energies; the two older
+flowPreview arc tests now pin the chart as the tail of the output).
+A mutation check flipping the bucket peak to its lowest song fails
+both bucket tests. Nothing else in this build changes: only flow.py,
+cli.py, and the tests were touched, no bridge, run.sh, daily.sh, or
+installer file.
+
 EXPERIMENTAL 2026-12-04: the post-daily iCloud sync progress bar
 (not stable, not installed anywhere, on top of the v3.5 stable tree
 plus exp-2026-12-03.1 and the 2026-12-04 song overviews, daily
@@ -54,7 +78,7 @@ were touched. Mac spot check if he wants it: install the build,
 run `./run.sh sync-status`, run a daily, watch the bar, and confirm
 the "safe to use your phone" line appears. The AppleScript is
 UNVERIFIED ON A MAC until he runs it; the Python polling and bar
-logic has real unit tests with a mocked bridge, 919 tests pass here.
+logic has real unit tests with a mocked bridge, 929 tests pass here.
 
 EXPERIMENTAL 2026-12-04: the Options page, the same 19 settings as
 the terminal Options submenu as an HTML page with real buttons,

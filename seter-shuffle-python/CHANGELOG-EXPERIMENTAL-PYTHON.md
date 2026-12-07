@@ -7,6 +7,40 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-06 — EXPERIMENTAL: flowPreview draws the energy arc as a chart, not just its numbers (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.2.
+
+What changed, nothing else:
+- Both `flow` and `flowPreview` now print an ASCII energy-arc
+  chart under the "Flow arc: ..." summary line: one marker per
+  position bucket, top row highest energy, 40 columns wide and 8
+  rows tall (`flow_arc_chart` in seter_shuffle/flow.py, wired in
+  seter_shuffle/cli.py). The summary line gives the numbers; the
+  chart shows the shape of the whole order at a glance. Songs
+  sharing a column (a long order in a narrow chart) show their
+  highest energy, so a peak is never hidden by bucketing, and a
+  flat order draws one horizontal line on the middle row. It
+  changes nothing: it only describes an order already computed,
+  and `--quiet` still prints nothing.
+- Tests: 929 pass (919 + 10 new in tests/test_flow_arc_chart.py,
+  covering the rise-and-fall shape, flat and single-song orders,
+  bucketed peaks staying visible, width/height dimensions, every
+  song landing in exactly one row, the CLI output, and the chart
+  drawn from prepare_flow's own energies). The two older
+  flowPreview arc tests in tests/test_flow_preview_arc.py were
+  updated to pin the chart as the tail of the output instead of
+  the summary being the last line. A mutation check flipping the
+  bucket peak to its lowest song fails both bucket tests.
+  bash -n clean on run.sh (untouched).
+- Known limits: the chart is print-only and terminal-width fixed
+  at 40 columns; a pool whose energies cluster into a few bands
+  leaves blank rows between them, which is the honest shape, not
+  a missing row. Mac spot check if he wants it: `./run.sh
+  flowPreview` and read the chart under the summary line.
+
 ## 2026-12-04 — EXPERIMENTAL: post-daily iCloud sync progress bar, so he knows when it is safe to open Music on his phone (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

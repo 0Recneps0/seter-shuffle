@@ -23,7 +23,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from seter_shuffle.flow import flow_arc_summary, prepare_flow
+from seter_shuffle.flow import flow_arc_chart, flow_arc_summary, prepare_flow
 from seter_shuffle.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,9 +94,12 @@ class FlowArcSummaryTests(unittest.TestCase):
         self.assertIsNotNone(expected)
         self.assertEqual(len(energies), 30)
         self.assertIn(expected, proc.stdout)
-        # The summary is the last line: it comes after the capped
-        # preview list, not buried in it.
-        self.assertEqual(proc.stdout.rstrip().splitlines()[-1], expected)
+        # The summary comes after the capped preview list, not buried
+        # in it, and the chart follows it (2026-12-06): the chart is
+        # the tail of the output.
+        lines = proc.stdout.rstrip().splitlines()
+        summary_idx = lines.index(expected)
+        self.assertEqual(lines[summary_idx + 1:], flow_arc_chart(energies))
 
     def test_cli_plain_flow_prints_summary(self):
         # 2026-11-13: the real `flow` command prints the same arc
@@ -135,7 +138,9 @@ class FlowArcSummaryTests(unittest.TestCase):
         self.assertIsNotNone(expected)
         self.assertEqual(len(energies), 30)
         self.assertIn(expected, proc.stdout)
-        self.assertEqual(proc.stdout.rstrip().splitlines()[-1], expected)
+        lines = proc.stdout.rstrip().splitlines()
+        summary_idx = lines.index(expected)
+        self.assertEqual(lines[summary_idx + 1:], flow_arc_chart(energies))
 
     def test_cli_plain_flow_quiet_suppresses_summary(self):
         records = [

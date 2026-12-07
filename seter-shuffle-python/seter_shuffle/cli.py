@@ -92,7 +92,7 @@ from .ai_tags import (
     selftest,
 )
 from .audit import audit_library, format_audit
-from .flow import FLOW_SHAPES, flow_arc_summary, normalize_flow_shape, prepare_flow
+from .flow import FLOW_SHAPES, flow_arc_chart, flow_arc_summary, normalize_flow_shape, prepare_flow
 from .manifest import write_library_manifest
 from .rediscover import (
     load_rediscover_history,
@@ -769,6 +769,8 @@ def _run(args: argparse.Namespace) -> int:
             summary = flow_arc_summary(energies)
             if summary is not None:
                 print(summary)
+            for row in flow_arc_chart(energies) or []:
+                print(row)
         if command in ("rediscover", "rediscover-preview"):
             summary = rediscover_summary(
                 ordered, now, settings.featuring_is_same_artist
