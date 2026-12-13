@@ -94,15 +94,17 @@ class StrandedSongTests(unittest.TestCase):
     def test_dense_pool_lower_error_colder_end(self):
         # A dense pool: the rule fires on the tail, the total arc
         # error drops from 60 to 55, and the ending is colder.
+        # (2026-12-12 polish pass then trades the interior 60/65,
+        # arc error 55 -> 49, same opener and closer.)
         energies = [45, 50, 55, 60, 65, 70, 75, 80, 85, 90]
         order = order_for(energies)
         self.assertEqual(energies_of(order, energies),
-                         [45, 50, 60, 70, 80, 90, 85, 75, 65, 55])
+                         [45, 50, 65, 70, 80, 90, 85, 75, 60, 55])
         old_energies = [45, 50, 60, 70, 80, 90, 75, 65, 55, 85]
         old_indices = [energies.index(e) for e in old_energies]
         self.assertLess(arc_error(order, energies),
                         arc_error(old_indices, energies))
-        self.assertEqual(arc_error(order, energies), 55.0)
+        self.assertEqual(arc_error(order, energies), 49.0)
         self.assertEqual(arc_error(old_indices, energies), 60.0)
 
     def test_artist_spacing_still_beats_stranding(self):
@@ -112,8 +114,11 @@ class StrandedSongTests(unittest.TestCase):
         # as the old walk did.
         energies = [40, 55, 70, 85, 95]
         order = order_for(energies, artists=["x", "b", "y", "a", "a"])
+        # (2026-12-12 polish pass reorders the interior to
+        # [40, 55, 95, 70, 85]: the same-artist pair stays two
+        # apart, never back to back, and the 85 still ends it.)
         self.assertEqual(energies_of(order, energies),
-                         [40, 70, 95, 55, 85])
+                         [40, 55, 95, 70, 85])
 
     def test_relative_arc_stranding(self):
         # The rule uses the rescaled targets, not the fixed arc: the
@@ -123,13 +128,16 @@ class StrandedSongTests(unittest.TestCase):
         self.assertEqual(energies_of(order, energies),
                          [47, 75, 95, 90, 60])
 
-    def test_dense_relative_pool_unchanged(self):
+    def test_dense_relative_pool_polished(self):
         # A dense rescaled pool: every song fits some later target
-        # well, so the rule never fires and the order is untouched.
+        # well, so the stranded rule never fires. The 2026-12-12
+        # polish pass trades the interior 68/58: arc error rises
+        # 16.9 -> 20.7 but the two 21+ jumps become one, which is
+        # the trade the polish cost is defined to make.
         energies = [47, 52, 58, 68, 85]
         order = order_for(energies, arc=(47, 85))
         self.assertEqual(energies_of(order, energies),
-                         [47, 68, 85, 58, 52])
+                         [47, 58, 85, 68, 52])
 
     def test_all_hot_pool_unchanged(self):
         # No cold tail exists at all: the rule cannot invent one, so

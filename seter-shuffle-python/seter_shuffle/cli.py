@@ -15,8 +15,8 @@ Commands:
                        summary, no files written except --out
   flow                 Flow ordering (ordered IDs only; no Music write)
   flowPreview          Flow ordering printed with energy scores, plus a
-                       full-list arc summary (the preview list itself is
-                       capped at preview_show songs)
+                       full-list arc summary and runtime (the preview
+                       list itself is capped at preview_show songs)
   ai-selftest          Check Apple's `fm` AI tagging works on this Mac
                        (writes only schema files; changes nothing else).
                        Turn AI on for Flow with --ai, SETER_AI=1, or by
@@ -92,7 +92,14 @@ from .ai_tags import (
     selftest,
 )
 from .audit import audit_library, format_audit
-from .flow import FLOW_SHAPES, flow_arc_chart, flow_arc_summary, normalize_flow_shape, prepare_flow
+from .flow import (
+    FLOW_SHAPES,
+    flow_arc_chart,
+    flow_arc_summary,
+    flow_runtime_summary,
+    normalize_flow_shape,
+    prepare_flow,
+)
 from .manifest import write_library_manifest
 from .rediscover import (
     load_rediscover_history,
@@ -771,6 +778,9 @@ def _run(args: argparse.Namespace) -> int:
                 print(summary)
             for row in flow_arc_chart(energies) or []:
                 print(row)
+            runtime = flow_runtime_summary(ordered)
+            if runtime is not None:
+                print(runtime)
         if command in ("rediscover", "rediscover-preview"):
             summary = rediscover_summary(
                 ordered, now, settings.featuring_is_same_artist

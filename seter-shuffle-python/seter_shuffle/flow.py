@@ -140,6 +140,23 @@ Songs that DO have BPM score exactly as in the AppleScript build.
   eligible set with a stderr warning instead of failing the run:
   a small library where everything was played yesterday still
   gets a Flow set.
+- TIME-AWARE ARC (2026-12-11 experimental): the arc used to advance
+  by song count, so a set whose opening songs run long peaked late
+  in listening time (song 33 of 50 can be 80% of the runtime) and a
+  set of short openers peaked early. When at least 80% of the pool
+  carries a usable duration, the walk now advances the arc by
+  elapsed listening time instead: each slot aims at the shape's
+  target for the fraction of the runtime already played, where the
+  runtime is estimated as elapsed time plus one pool-median
+  duration per remaining slot, so the estimate corrects itself as
+  long or short picks land and the arc always completes on the
+  last song (a picked song's duration is capped to
+  [median/3, 3x median] so one interlude or one 20-minute track
+  cannot skew the clock, and an unknown duration counts as the
+  median). Below 80% coverage, or
+  with no durations at all, the walk is the old count-based one
+  exactly. The preview also prints the set's runtime when the
+  ordered songs carry enough durations to estimate it honestly.
 - POOL: when more songs are eligible than `flow_pool_max`, the pool
   is drawn stratified by energy (see `draw_flow_pool`), not uniform
   random: a uniform draw over a library where hot or cold songs are
@@ -156,7 +173,9 @@ An explicit rng makes the pool draw replayable in tests.
 
 from __future__ import annotations
 
+import math
 import random
+import statistics
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -499,6 +518,35 @@ def flow_target_energy(position: int, total: int, shape: str = "arc") -> float:
     return 90.0 - 50.0 * (position - rise_end) / (total - rise_end)
 
 
+def flow_target_energy_fraction(frac: float, shape: str = "arc") -> float:
+    """Arc target at a fraction (0..1) through the set, for a shape.
+
+    The time-aware twin of flow_target_energy: the same shapes read
+    by elapsed fraction instead of song position, so the peak lands
+    at two thirds of the listening time rather than two thirds of
+    the song count. arc peaks at frac 2/3 (45..90..40), rise climbs
+    40..90, fall winds down 90..40, wave runs its keyframes.
+    Fractions outside 0..1 clamp to the ends.
+    """
+    frac = max(0.0, min(1.0, frac))
+    shape = normalize_flow_shape(shape)
+    if shape == "rise":
+        return 40.0 + 50.0 * frac
+    if shape == "fall":
+        return 90.0 - 50.0 * frac
+    if shape == "wave":
+        for (f0, e0), (f1, e1) in zip(_WAVE_KEYFRAMES, _WAVE_KEYFRAMES[1:]):
+            if f0 <= frac <= f1:
+                if f1 == f0:
+                    return e1
+                return e0 + (e1 - e0) * (frac - f0) / (f1 - f0)
+        return 40.0
+    peak_frac = 2.0 / 3.0
+    if frac <= peak_frac:
+        return 45.0 + 45.0 * frac / peak_frac
+    return 90.0 - 50.0 * (frac - peak_frac) / (1.0 - peak_frac)
+
+
 def flow_arc_summary(energies: Sequence[int]) -> str | None:
     """One-line summary of a Flow order's energy arc, for previews only.
 
@@ -569,6 +617,80 @@ def flow_arc_chart(energies: Sequence[int], width: int = 40, height: int = 8) ->
     return rows
 
 
+# Time-aware arc (see the TIME-AWARE ARC docstring above): the walk
+# only trusts durations when most of the pool carries one. Below
+# this coverage the missing durations could be exactly the long or
+# short songs that move the clock, so the old count-based arc wins.
+_DURATION_COVERAGE_MIN = 0.8
+
+
+def _usable_durations(
+    durations: Sequence[float | None] | None,
+) -> list[float]:
+    """The durations worth trusting: real, positive, finite numbers.
+
+    Booleans are not durations, and a NaN or infinity from a bad
+    dump must never reach the clock arithmetic.
+    """
+    if not durations:
+        return []
+    return [
+        usable
+        for d in durations
+        if (usable := _usable_duration(d)) is not None
+    ]
+
+
+def _usable_duration(duration: float | None) -> float | None:
+    if (
+        isinstance(duration, (int, float))
+        and not isinstance(duration, bool)
+        and math.isfinite(duration)
+        and duration > 0
+    ):
+        return float(duration)
+    return None
+
+
+def flow_runtime_summary(tracks: Sequence[Track]) -> str | None:
+    """One-line runtime of a Flow order, for previews only.
+
+    Sums the ordered songs' durations, estimating a song with no
+    usable duration at the median of the known ones, and says how
+    many durations were actually known so the estimate never poses
+    as exact. Returns None when fewer than 80% of the songs carry a
+    duration: a runtime guessed from a minority of the set would be
+    a made-up number. It changes nothing.
+    """
+    if not tracks:
+        return None
+    known = _usable_durations([t.duration_seconds for t in tracks])
+    if len(known) < _DURATION_COVERAGE_MIN * len(tracks):
+        return None
+    median = statistics.median(known)
+    total_seconds = sum(known) + median * (len(tracks) - len(known))
+    minutes = int(round(total_seconds / 60.0))
+    if total_seconds < 60:
+        span = f"{int(round(total_seconds))}s"
+    elif minutes >= 60:
+        span = f"{minutes // 60}h {minutes % 60:02d}m"
+    else:
+        span = f"{max(1, minutes)}m"
+    noun = "song" if len(tracks) == 1 else "songs"
+    return (
+        f"Flow runtime: about {span} of music "
+        f"({len(tracks)} {noun}, durations known for {len(known)})."
+    )
+
+
+def _rescale_arc_target(
+    fixed: float, arc_lo: int | None, arc_hi: int | None
+) -> float:
+    if arc_lo is None or arc_hi is None or arc_hi - arc_lo < 10:
+        return fixed
+    return arc_lo + (fixed - 40.0) / 50.0 * (arc_hi - arc_lo)
+
+
 def _arc_target(
     position: int, total: int, arc_lo: int | None, arc_hi: int | None,
     shape: str = "arc",
@@ -581,10 +703,9 @@ def _arc_target(
     pool max, and the fixed end lands on the pool floor. A missing
     bound or a range under 10 keeps the fixed target unchanged.
     """
-    fixed = flow_target_energy(position, total, shape)
-    if arc_lo is None or arc_hi is None or arc_hi - arc_lo < 10:
-        return fixed
-    return arc_lo + (fixed - 40.0) / 50.0 * (arc_hi - arc_lo)
+    return _rescale_arc_target(
+        flow_target_energy(position, total, shape), arc_lo, arc_hi
+    )
 
 
 def _arc_direction(
@@ -621,6 +742,176 @@ def _arc_direction(
     return 0
 
 
+def _arc_target_fraction(
+    frac: float, arc_lo: int | None, arc_hi: int | None,
+    shape: str = "arc",
+) -> float:
+    """Arc target at an elapsed fraction, optionally rescaled.
+
+    The time-aware twin of _arc_target: same rescale rule, read by
+    fraction of expected runtime instead of song position.
+    """
+    return _rescale_arc_target(
+        flow_target_energy_fraction(frac, shape), arc_lo, arc_hi
+    )
+
+
+def _arc_direction_fraction(
+    frac: float, step: float, arc_lo: int | None, arc_hi: int | None,
+    shape: str = "arc", last: bool = False,
+) -> int:
+    """Arc direction at an elapsed fraction: +1 rising, -1 falling.
+
+    Compares the target at `frac` with the target one typical song
+    later (`frac + step`), or one typical song earlier at the last
+    slot, mirroring _arc_direction so the peak still counts as
+    falling.
+    """
+    current = _arc_target_fraction(frac, arc_lo, arc_hi, shape)
+    other = _arc_target_fraction(
+        frac - step if last else frac + step, arc_lo, arc_hi, shape
+    )
+    if last:
+        if current > other:
+            return 1
+        if current < other:
+            return -1
+        return 0
+    if other > current:
+        return 1
+    if other < current:
+        return -1
+    return 0
+
+
+class _FlowClock:
+    """Elapsed-listening-time model for the time-aware arc.
+
+    Built from the pool's durations when at least 80% of the pool
+    carries a usable one and the set has at least 3 songs; otherwise
+    `active` is False and the walk stays count-based, exactly as
+    before. The runtime estimate is self-correcting: elapsed time
+    plus one pool-median duration per remaining slot. A fixed
+    estimate (total x median) fails when the songs the arc actually
+    picks run systematically long or short, ending the set still
+    near the peak or flat long before the end; the remaining-slots
+    estimate shrinks as picks land, so the fraction always reaches
+    the end of the shape on the last song. A picked song advances
+    the clock by its duration capped to [median/3, 3x median] (an
+    unknown duration counts as the median), so one interlude or one
+    very long track moves the arc without hijacking it.
+    """
+
+    def __init__(
+        self,
+        durations: Sequence[float | None] | None,
+        pool_size: int,
+        total: int,
+    ) -> None:
+        self.active = False
+        self.median = 0.0
+        self.elapsed = 0.0
+        self._capped: list[float] = []
+        if durations is None or len(durations) != pool_size or total < 3:
+            return
+        known = _usable_durations(durations)
+        if len(known) < _DURATION_COVERAGE_MIN * pool_size:
+            return
+        self.median = statistics.median(known)
+        if self.median <= 0:
+            return
+        lo, hi = self.median / 3.0, self.median * 3.0
+        self._capped = [
+            min(hi, max(lo, usable))
+            if (usable := _usable_duration(d)) is not None
+            else self.median
+            for d in durations
+        ]
+        self.active = True
+
+    def _estimated_runtime(self, remaining: int) -> float:
+        return self.elapsed + remaining * self.median
+
+    def slot_fraction(self, remaining: int) -> float:
+        """Fraction of the estimated runtime at this slot's midpoint.
+
+        `remaining` counts this slot. The midpoint of a typical song
+        starting now, so the first slot aims just past the shape's
+        start and the last just short of its end, the way a song
+        occupies an interval rather than a point.
+        """
+        return (self.elapsed + self.median / 2.0) / self._estimated_runtime(
+            remaining
+        )
+
+    def step_fraction(self, remaining: int) -> float:
+        """One typical song as a fraction of the estimated runtime."""
+        return self.median / self._estimated_runtime(remaining)
+
+    def advance(self, pool_index: int) -> None:
+        self.elapsed += self._capped[pool_index]
+
+    def fraction_targets(
+        self,
+        order: Sequence[int],
+        arc_lo: int | None,
+        arc_hi: int | None,
+        shape: str,
+    ) -> list[float]:
+        """Arc target for each position of a finished order, by time.
+
+        Replays the clock over `order` from zero elapsed, so the
+        polish pass can score a candidate order against the same
+        time-aware targets the walk aimed at. Only meaningful when
+        `active`; the caller checks that first.
+        """
+        elapsed = 0.0
+        targets = []
+        total = len(order)
+        for position, pool_index in enumerate(order, start=1):
+            remaining = total - position + 1
+            runtime = elapsed + remaining * self.median
+            frac = (elapsed + self.median / 2.0) / runtime
+            targets.append(
+                _arc_target_fraction(frac, arc_lo, arc_hi, shape)
+            )
+            elapsed += self._capped[pool_index]
+        return targets
+
+    def fraction_targets_range(
+        self,
+        order: Sequence[int],
+        lo: int,
+        hi: int,
+        elapsed_at_lo: float,
+        arc_lo: int | None,
+        arc_hi: int | None,
+        shape: str,
+    ) -> dict[int, float]:
+        """Arc targets for positions lo..hi of an order, by time.
+
+        `elapsed_at_lo` is the capped listening time before
+        position lo. The polish pass scores only the span a swap
+        can affect; recomputing every target for every candidate
+        made a 400-song time-aware set take ~10s.
+        """
+        elapsed = elapsed_at_lo
+        total = len(order)
+        targets = {}
+        for position in range(lo, hi + 1):
+            remaining = total - position
+            runtime = elapsed + remaining * self.median
+            frac = (elapsed + self.median / 2.0) / runtime
+            targets[position] = _arc_target_fraction(
+                frac, arc_lo, arc_hi, shape
+            )
+            elapsed += self._capped[order[position]]
+        return targets
+
+    def capped_duration(self, pool_index: int) -> float:
+        return self._capped[pool_index]
+
+
 # Wrong-side-of-the-arc cost (see the DIRECTIONAL COST docstring
 # above). Small on purpose: it breaks near-ties toward a smoother
 # climb and fall, never overruling a clearly closer arc match (a
@@ -647,6 +938,232 @@ _STRANDED_PENALTY = 500
 _ALBUM_SPACING_PENALTY = 1000
 
 
+# Polish pass (2026-12-12): the greedy walk picks each slot without
+# knowing what the next slots will need, so a finished order can
+# hold a swap that is plainly better: two nearby songs traded places
+# would sit closer to the arc, or remove a jarring energy jump the
+# walk accepted because each pick looked right on its own. After
+# the walk, nearby pairs (within _POLISH_WINDOW positions) are tried
+# as swaps and a swap is kept only when it strictly lowers the
+# order's total cost: arc miss per song, plus the same transition
+# terms the walk charges (genre, year, flat repeat, mood), plus
+# _POLISH_JUMP_WEIGHT per point of energy jump past
+# _POLISH_JUMP_FREE between neighbours, plus the spacing penalties
+# for an artist or album repeated inside the spacing window. The
+# jump term lives only here, not in the walk: measured 2026-12-12,
+# charging it during the walk bought almost no smoothness and cost
+# real arc accuracy (bimodal pool arc RMS 8.8 -> 10.6), because the
+# walk cannot see that a later song would have bridged the gap.
+# The polish pass can see it, and because it only accepts strict
+# improvements it can never make the order worse by this cost, and
+# spacing clashes (1000 each) can only stay or fall. Passes repeat
+# until a full pass finds no improving swap, capped at
+# _POLISH_MAX_PASSES so a huge set stays fast.
+_POLISH_WINDOW = 6
+_POLISH_MAX_PASSES = 8
+_POLISH_JUMP_FREE = 15
+_POLISH_JUMP_WEIGHT = 2.0
+
+
+def _flow_order_cost(
+    order: Sequence[int],
+    energies: list[int],
+    groups: list[int],
+    years: list[int | None],
+    artist_keys: list[str],
+    album_keys: list[str],
+    spacing: int,
+    targets: Sequence[float],
+    moods: list[str | None] | None,
+    mood_weight: int,
+    lo: int = 0,
+    hi: int | None = None,
+) -> float:
+    """Total cost of a finished Flow order, for the polish pass.
+
+    Mirrors the walk's per-slot terms (arc miss, directional,
+    genre, year, flat repeat, mood, artist/album spacing) and adds
+    the neighbour energy-jump term described above. The stranded
+    term is walk-only: it steers a pick before the rest of the
+    order exists, and the arc miss already scores the result.
+    """
+    if hi is None:
+        hi = len(order) - 1
+    total_cost = 0.0
+    for position in range(lo, hi + 1):
+        i = order[position]
+        total_cost += abs(energies[i] - targets[position])
+        # Directional term, same as the walk: above target while
+        # the arc rises (or below it while it falls) zigzags around
+        # the arc. Without it the polish pass happily traded the
+        # opener for the closer, ending the set hot, because the
+        # jump saving outweighed the arc miss at the two ends.
+        if position + 1 < len(order):
+            rising = targets[position + 1] > targets[position]
+            falling = targets[position + 1] < targets[position]
+        elif position > 0:
+            rising = targets[position] > targets[position - 1]
+            falling = targets[position] < targets[position - 1]
+        else:
+            rising = falling = False
+        if (rising and energies[i] > targets[position]) or (
+            falling and energies[i] < targets[position]
+        ):
+            total_cost += _DIRECTION_PENALTY
+        if spacing > 0:
+            window = order[max(0, position - spacing):position]
+            key = artist_keys[i]
+            if key != "" and any(artist_keys[j] == key for j in window):
+                total_cost += 1000
+            album = album_keys[i]
+            if album != "" and any(album_keys[j] == album for j in window):
+                total_cost += _ALBUM_SPACING_PENALTY
+        if position == 0:
+            continue
+        prev = order[position - 1]
+        if groups[i] != groups[prev]:
+            total_cost += 3 if genres_related(groups[i], groups[prev]) else 8
+        if years[prev] is not None and years[i] is not None:
+            decade_diff = abs(
+                (years[prev] // 10) * 10 - (years[i] // 10) * 10
+            )
+            if decade_diff == 10:
+                total_cost += 2
+            elif decade_diff > 10:
+                total_cost += 4
+        if energies[i] == energies[prev]:
+            total_cost += 4
+        jump = abs(energies[i] - energies[prev])
+        if jump > _POLISH_JUMP_FREE:
+            total_cost += (jump - _POLISH_JUMP_FREE) * _POLISH_JUMP_WEIGHT
+        if moods is not None and mood_weight > 0:
+            total_cost += mood_cost(moods[prev], moods[i], mood_weight)
+    return total_cost
+
+
+def _polish_flow_order(
+    order: list[int],
+    energies: list[int],
+    groups: list[int],
+    years: list[int | None],
+    artist_keys: list[str],
+    album_keys: list[str],
+    spacing: int,
+    arc_lo: int | None,
+    arc_hi: int | None,
+    shape: str,
+    moods: list[str | None] | None,
+    mood_weight: int,
+    clock: _FlowClock,
+) -> list[int]:
+    """Swap nearby songs while a swap strictly lowers the cost.
+
+    Targets are recomputed for every candidate when the time-aware
+    clock is active, because trading a long song for a short one
+    moves every later slot's target; count-based targets are fixed
+    per position and computed once.
+    """
+    total = len(order)
+    if total < 3:
+        return order
+
+    fixed_targets = None
+    if not clock.active:
+        fixed_targets = [
+            _arc_target(p, total, arc_lo, arc_hi, shape)
+            for p in range(1, total + 1)
+        ]
+
+    # Capped-duration prefix sums for the current order, so a
+    # candidate span's time-aware targets start from the elapsed
+    # time at the span instead of replaying the whole order. The
+    # span starts before the earlier swapped song, where candidate
+    # and current order still agree, so one prefix serves both.
+    prefix: list[float] = []
+    if clock.active:
+        running = 0.0
+        for pool_index in order:
+            prefix.append(running)
+            running += clock.capped_duration(pool_index)
+
+    def range_cost(candidate: list[int], lo: int, hi: int) -> float:
+        # Only the span a swap can affect is rescored: the two
+        # positions, their transitions, and spacing windows that
+        # reach back to them. With the time-aware clock, targets
+        # after the later swapped song are unchanged (both songs
+        # are in the elapsed time either way), so the same span
+        # covers the target shifts too. Full-order rescoring made
+        # a 400-song set take ~13s; the span keeps it near the
+        # walk's own cost.
+        if clock.active:
+            targets = clock.fraction_targets_range(
+                candidate, lo, min(hi + 1, total - 1), prefix[lo],
+                arc_lo, arc_hi, shape,
+            )
+        else:
+            targets = fixed_targets
+        return _flow_order_cost(
+            candidate, energies, groups, years, artist_keys,
+            album_keys, spacing, targets, moods, mood_weight,
+            lo=lo, hi=hi,
+        )
+
+    def adjacent_repeats(candidate: list[int]) -> set[tuple[str, str]]:
+        repeats = set()
+        for a, b in zip(candidate, candidate[1:]):
+            if artist_keys[a] != "" and artist_keys[a] == artist_keys[b]:
+                repeats.add(("artist", artist_keys[a]))
+            if album_keys[a] != "" and album_keys[a] == album_keys[b]:
+                repeats.add(("album", album_keys[a]))
+        return repeats
+
+    # A swap may never create a back-to-back artist or album repeat
+    # the walk did not already leave: the flat spacing charge
+    # cannot tell adjacent from two-apart, and measured here it
+    # traded the latter for the former to save jump cost.
+    allowed_repeats = adjacent_repeats(order)
+    # The opener and closer never move: they are the walk's
+    # deliberate arc start and end (the stranded rule exists to
+    # protect the closer), and in a small set the window would
+    # otherwise reach from one end to the other and trade them.
+    for _ in range(_POLISH_MAX_PASSES):
+        improved = False
+        for i in range(1, total - 1):
+            for j in range(i + 1, min(total - 1, i + 1 + _POLISH_WINDOW)):
+                candidate = list(order)
+                candidate[i], candidate[j] = candidate[j], candidate[i]
+                # Only adjacencies touching i or j can change.
+                local = [
+                    candidate[k:k + 2]
+                    for k in (i - 1, i, j - 1, j)
+                    if 0 <= k < total - 1
+                ]
+                if any(
+                    (artist_keys[a] != ""
+                     and artist_keys[a] == artist_keys[b]
+                     and ("artist", artist_keys[a]) not in allowed_repeats)
+                    or (album_keys[a] != ""
+                        and album_keys[a] == album_keys[b]
+                        and ("album", album_keys[a]) not in allowed_repeats)
+                    for a, b in local
+                ):
+                    continue
+                lo = max(0, i - 1)
+                hi = min(total - 1, max(j + 1, j + spacing))
+                if range_cost(candidate, lo, hi) < \
+                        range_cost(order, lo, hi) - 1e-9:
+                    order = candidate
+                    improved = True
+                    if clock.active:
+                        running = 0.0
+                        for pos, pool_index in enumerate(order):
+                            prefix[pos] = running
+                            running += clock.capped_duration(pool_index)
+        if not improved:
+            break
+    return order
+
+
 def flow_order(
     energies: list[int],
     groups: list[int],
@@ -661,6 +1178,7 @@ def flow_order(
     mood_weight: int = 0,
     album_keys: list[str] | None = None,
     shape: str = "arc",
+    durations: Sequence[float | None] | None = None,
 ) -> list[int]:
     """Greedy Flow order as pool indices.
 
@@ -686,7 +1204,19 @@ def flow_order(
     _ALBUM_SPACING_PENALTY (same 1000 as artist spacing), so a
     soundtrack or compilation cannot cluster even though its
     artists differ; when album_keys is None the walk behaves
-    exactly as before. A blank album key never counts.
+    exactly as before. A blank album key never counts. When
+    `durations` covers at least 80% of the pool with usable values
+    (and the set has at least 3 songs), the arc advances by elapsed
+    listening time instead of song count (see _FlowClock): long
+    openers bring the peak earlier in the count so it still lands
+    near two thirds of the runtime. With durations missing, sparse,
+    or the wrong length, the walk is the count-based one exactly.
+    After the walk, a polish pass trades nearby interior songs
+    while a trade strictly lowers the order's total cost (arc
+    miss, directional, genre, year, flat repeat, mood, spacing,
+    and energy jumps past 15 between neighbours); the opener and
+    closer never move and no trade may create a back-to-back
+    artist or album repeat the walk did not leave.
     """
     n = len(energies)
     total = min(total, n)
@@ -703,17 +1233,37 @@ def flow_order(
     prev_year: int | None = None
     prev_energy: int | None = None
     prev_mood: str | None = None
+    clock = _FlowClock(durations, n, total)
     for position in range(1, total + 1):
-        target = _arc_target(position, total, arc_lo, arc_hi, shape)
-        direction = _arc_direction(position, total, arc_lo, arc_hi, shape)
+        if clock.active:
+            remaining = total - position + 1
+            frac = clock.slot_fraction(remaining)
+            step = clock.step_fraction(remaining)
+            target = _arc_target_fraction(frac, arc_lo, arc_hi, shape)
+            direction = _arc_direction_fraction(
+                frac, step, arc_lo, arc_hi, shape,
+                last=position == total,
+            )
+            # Later slots aim one typical song further along the
+            # clock each; the actual picks will move the clock by
+            # their own capped durations when their turn comes.
+            later_targets = [
+                _arc_target_fraction(
+                    frac + step * j, arc_lo, arc_hi, shape
+                )
+                for j in range(1, total - position + 1)
+            ]
+        else:
+            target = _arc_target(position, total, arc_lo, arc_hi, shape)
+            direction = _arc_direction(position, total, arc_lo, arc_hi, shape)
+            later_targets = [
+                _arc_target(p, total, arc_lo, arc_hi, shape)
+                for p in range(position + 1, total + 1)
+            ]
         # Stranded songs for this slot: unused songs whose best fit
         # among the later targets is bad and clearly worse than
         # their fit here. With no later slots there is nothing to
         # strand against, so the set stays empty at the last slot.
-        later_targets = [
-            _arc_target(p, total, arc_lo, arc_hi, shape)
-            for p in range(position + 1, total + 1)
-        ]
         stranded: set[int] = set()
         if later_targets:
             for i in range(n):
@@ -797,6 +1347,8 @@ def flow_order(
             break
         used[best_idx] = True
         order.append(best_idx)
+        if clock.active:
+            clock.advance(best_idx)
         prev_group = groups[best_idx]
         prev_year = years[best_idx]
         prev_energy = energies[best_idx]
@@ -811,7 +1363,10 @@ def flow_order(
             recent_albums.append(album)
             while len(recent_albums) > spacing:
                 recent_albums.pop(0)
-    return order
+    return _polish_flow_order(
+        order, energies, groups, years, artist_keys, album_keys,
+        spacing, arc_lo, arc_hi, shape, moods, mood_weight, clock,
+    )
 
 
 # Energy bands for the stratified pool draw (see draw_flow_pool):
@@ -1001,6 +1556,7 @@ def prepare_flow(
         mood_weight=settings.ai_mood_cost,
         album_keys=pool_albums,
         shape=settings.flow_shape,
+        durations=[t.duration_seconds for t in pool_tracks],
     )
     ordered = [eligible[pool[i]] for i in order]
     ordered_energies = [pool_energies[i] for i in order]

@@ -69,7 +69,10 @@ class RelativeArcTests(unittest.TestCase):
                             familiarity=[0] * 5, arc_lo=50, arc_hi=70)
         fixed = flow_order(energies, groups, years, keys, 5, 2,
                            familiarity=[0] * 5)
-        self.assertEqual([energies[i] for i in scaled], [50, 60, 80, 70, 40])
+        # (2026-12-12 polish pass: the interior 60/70 trade places,
+        # arc distance 33 -> 31 and the biggest step drops 30 -> 20;
+        # opener and closer never move.)
+        self.assertEqual([energies[i] for i in scaled], [50, 70, 80, 60, 40])
         # Position 4, rescaled target 60, falling: 40 and 80 tie on
         # distance (20 each) and on genre cost (both unrelated to
         # group 4, +8 each), so the old walk took the earlier song,

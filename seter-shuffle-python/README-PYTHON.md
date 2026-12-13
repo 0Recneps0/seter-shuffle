@@ -19,6 +19,65 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-12: Flow gets a polish pass after the greedy
+walk (not stable, not installed anywhere, on top of the v3.5 stable
+tree plus exp-2026-12-06.1 and the unpublished 2026-12-11
+time-aware arc). The walk picks each slot without knowing what
+later slots need, so a finished order can hold a nearby swap that
+is plainly better. After the walk, interior pairs within 6
+positions are tried as swaps and kept only when they strictly
+lower the order's total cost: arc miss, directional, genre, year,
+flat repeat, mood, artist/album spacing, and energy jumps past 15
+between neighbours (2 per extra point). The opener and closer
+never move, and no swap may create a back-to-back artist or album
+repeat the walk did not leave. Charging the jump term during the
+walk instead was measured and rejected: on a bimodal pool it
+bought almost no smoothness and cost real arc accuracy (RMS 8.8
+to 10.6). The polish pass on synthetic pools (30 seeds, 50
+picked): a small 60-song pool's jumps over 20 fell 1.27 to 0.43
+per run and arc RMS 6.59 to 6.47; bimodal jumps 2.40 to 2.07,
+RMS 8.90 to 8.78; a dense pool's RMS moved 2.11 to 2.12 with
+genre cost unchanged. Nothing new to configure. Mac test if he
+wants it: `./run.sh flowPreview` and read the arc chart; the
+order itself is the change. Tests: 956 pass here (949 baseline +
+7 new in tests/test_flow_polish.py, plus 4 older pinned orders
+updated where polish found a better interior order). A mutation
+check (polish window 0) fails 2 of the new tests. Only flow.py
+and tests changed in this build; no bridge, run.sh, daily.sh, or
+installer file.
+
+EXPERIMENTAL 2026-12-11: the Flow arc follows listening time, not
+song count (not stable, not installed anywhere, on top of the v3.5
+stable tree plus exp-2026-12-06.1). The arc used to peak at song
+33 of 50 no matter how long the songs run, so a set with long
+openers peaked late in listening time and a set of short openers
+peaked early. When at least 80% of the Flow pool carries a usable
+duration (the dump already writes duration_ms), the walk now aims
+each slot at the shape's target for the fraction of the runtime
+already played, estimating the runtime as elapsed time plus one
+pool-median duration per remaining slot so the estimate corrects
+itself as picks land and the arc always completes on the last
+song. A picked song's duration is capped to [median/3, 3x median]
+so one interlude or one 20-minute track cannot skew the clock, and
+an unknown duration counts as the median. Below 80% coverage the
+walk is the old count-based one exactly, and every shape (arc,
+rise, fall, wave) works by time the same way. `flow` and
+`flowPreview` also print a "Flow runtime: about Xh YYm of music"
+line under the arc chart when at least 80% of the ordered songs
+carry durations, saying how many were known; a song without one
+is estimated at the median. Measured here on a synthetic pool
+where calm songs run 6 minutes and hot songs 2: the peak moved
+from 0.64 to 0.67 of the runtime and the time-weighted distance
+from the ideal arc roughly halved; short openers and random
+durations improved the same way. Mac test if he wants it:
+`./run.sh flowPreview` and read the runtime line under the chart.
+Tests: 949 pass here (929 baseline + 20 new in
+tests/test_flow_time_arc.py). Mutation checks: disabling the
+clock fails 7 of the new tests, removing the duration cap fails
+the huge-track test. Nothing else in this build changes: only
+flow.py, cli.py, and the tests were touched, no bridge, run.sh,
+daily.sh, or installer file.
+
 EXPERIMENTAL 2026-12-06: flowPreview draws the energy arc, not just
 its numbers (not stable, not installed anywhere, on top of the v3.5
 stable tree plus exp-2026-12-03.2). The one-line "Flow arc: N songs,

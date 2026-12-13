@@ -7,6 +7,119 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-12 — EXPERIMENTAL: Flow polish pass, nearby swaps that strictly lower the order's cost (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-06.1 and the unpublished 2026-12-11 time-aware
+arc, which ships in this same build.
+
+What changed, nothing else:
+- After the greedy Flow walk, interior pairs within 6 positions
+  are tried as swaps (`_polish_flow_order` in
+  seter_shuffle/flow.py) and a swap is kept only when it strictly
+  lowers the order's total cost: arc miss, directional, genre,
+  year, flat repeat, mood, artist/album spacing (1000 each), and
+  energy jumps past 15 between neighbours at 2 per extra point.
+  Passes repeat until no swap improves, capped at 8. The opener
+  and closer never move, and no swap may create a back-to-back
+  artist or album repeat the walk did not leave (the flat spacing
+  charge cannot tell adjacent from two-apart, and measured here
+  it traded the latter for the former to save jump cost).
+- The jump term lives only in the polish pass, not the walk:
+  measured 2026-12-12, charging it during the walk bought almost
+  no smoothness and cost real arc accuracy (bimodal pool arc RMS
+  8.8 to 10.6 at weight 0.5, 13.9 at weight 1.0), because the
+  walk cannot see that a later song would have bridged the gap.
+  The polish pass can, and strict-improvement-only means it can
+  never make the order worse by its own cost.
+- Measured here on synthetic pools (30 seeds each, 50 picked,
+  energies 30..98 unless noted): small 60-song pool jumps over 20
+  fell 1.27 to 0.43 per run, arc RMS 6.59 to 6.47, genre cost
+  147.5 to 146.6; bimodal cold/hot pool jumps 2.40 to 2.07, RMS
+  8.90 to 8.78; dense 200-song pool RMS 2.11 to 2.12, genre cost
+  unchanged at 60.0, mean step 2.68 to 2.71. Synthetic pools, not
+  his library.
+- Scoring is span-local (only positions a swap can affect,
+  including time-aware target shifts between the swapped songs),
+  so a 400-song set polishes in about 2.5s instead of 13s; the
+  default 50-song set takes about 0.1s.
+- Tests: 956 pass (949 + 7 new in tests/test_flow_polish.py,
+  covering a known arc-error improvement 55 to 49, cost never
+  rising and ends never moving over 20 random pools, no new
+  back-to-back artist, small sets, determinism, time-aware
+  validity, and range targets matching full targets). Four older
+  pinned orders updated where polish found a better interior
+  order (relative arc, dense pool, spacing-vs-stranding, dense
+  relative pool), each with the reason in the test. Mutation
+  check: polish window 0 fails 2 of the new tests.
+- Known limits: the polish cost is a definition, not a listening
+  test; it can trade a little arc accuracy for fewer big jumps
+  (the dense relative pool test pins one such trade). It only
+  reorders songs the walk already picked, never changes the set.
+  No bridge change. Mac spot check if he wants it:
+  `./run.sh flowPreview` and read the arc chart and runtime line.
+
+## 2026-12-11 — EXPERIMENTAL: the Flow arc follows listening time, not song count, plus a runtime line (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-06.1.
+
+What changed, nothing else:
+- The Flow walk used to advance the arc by song count, so the peak
+  landed at two thirds of the songs no matter how long they run:
+  long openers pushed the peak late in listening time, short
+  openers pulled it early. When at least 80% of the pool carries a
+  usable duration (the dump already writes duration_ms), each slot
+  now aims at the shape's target for the fraction of the runtime
+  already played (`flow_target_energy_fraction` in
+  seter_shuffle/flow.py, the time-aware twin of
+  flow_target_energy; all four shapes work by time). The runtime
+  estimate is elapsed time plus one pool-median duration per
+  remaining slot, so it corrects itself as picks land and the arc
+  always completes on the last song. A first version estimated a
+  fixed runtime (flow_size x median) and simulation caught it
+  ending a long-opener set at energy 60 instead of falling to the
+  tail; the remaining-slots estimate fixed that. A picked song's
+  duration is capped to [median/3, 3x median] so one interlude or
+  one 20-minute track cannot skew the clock, an unknown duration
+  counts as the median, and below 80% coverage (or with junk,
+  wrong-length, or no durations, or a set under 3 songs) the walk
+  is the old count-based one exactly.
+- `flow` and `flowPreview` print a "Flow runtime: about Xh YYm of
+  music (N songs, durations known for K)." line under the arc
+  chart when at least 80% of the ordered songs carry durations
+  (`flow_runtime_summary`); a song without one is estimated at the
+  median of the known ones, and the line says how many were known
+  so the estimate never poses as exact. `--quiet` still prints
+  nothing.
+- Measured here on synthetic pools (energies spread 35..95, 50
+  songs picked): calm-long/hot-short durations moved the peak
+  from 0.64 to 0.67 of the runtime and roughly halved the
+  time-weighted distance from the ideal arc (RMS 4.5 to 2.3);
+  calm-short/hot-long improved 2.8 to 2.1, random durations 2.3
+  to 1.2, equal durations 1.0 to 0.5. These are synthetic pools,
+  not his library.
+- Tests: 949 pass (929 + 20 new in tests/test_flow_time_arc.py,
+  covering the fraction targets for all shapes, the peak landing
+  at two thirds of runtime, time-vs-count RMS on long-opener and
+  short-opener pools, equal durations, sparse/junk/wrong-length
+  durations falling back to the count arc exactly, the two-song
+  set, a 10-hour opener not hijacking the clock, prepare_flow
+  end to end, the runtime summary formats and 80% floor, and the
+  CLI line appearing only with durations). Mutation checks:
+  disabling the clock fails 7 of the new tests; removing the
+  duration cap fails the huge-track test.
+- Known limits: the clock trusts the dump's durations, so a
+  library whose duration_ms values are wrong gets a wrong clock
+  (the 80% floor and the cap bound the damage, and the order is
+  still a valid Flow order either way). The runtime line is an
+  estimate whenever any duration is unknown. No bridge change:
+  duration_ms was already in the dump. Mac spot check if he wants
+  it: `./run.sh flowPreview` and read the runtime line under the
+  chart.
+
 ## 2026-12-06 — EXPERIMENTAL: flowPreview draws the energy arc as a chart, not just its numbers (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
