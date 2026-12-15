@@ -100,7 +100,7 @@ class FlowArcChartTests(unittest.TestCase):
         summary_idx = next(
             i for i, line in enumerate(lines) if line.startswith("Flow arc:")
         )
-        chart = lines[summary_idx + 1:]
+        chart = lines[summary_idx + 1:summary_idx + 9]
         self.assertTrue(chart, "no chart lines after the summary")
         self.assertTrue(any("█" in line for line in chart))
         self.assertTrue(all(len(line) <= 40 for line in chart))

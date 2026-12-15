@@ -683,6 +683,68 @@ def flow_runtime_summary(tracks: Sequence[Track]) -> str | None:
     )
 
 
+# Rough-transition threshold: the same energy jump the polish pass
+# starts charging for (jumps past 15 between neighbours). A jump at
+# or under it is a normal step along the arc, not a cliff.
+ROUGH_TRANSITION_JUMP = 15
+
+
+def flow_transition_report(
+    tracks: Sequence[Track],
+    energies: Sequence[int],
+    threshold: int = ROUGH_TRANSITION_JUMP,
+    limit: int = 5,
+) -> list[str] | None:
+    """The roughest song-to-song energy jumps in a Flow order.
+
+    The arc summary and chart describe the whole shape, but neither
+    names where the order actually lurches: one 40-point cliff hides
+    inside a smooth-looking chart bucket. This report lists every
+    neighbouring pair whose energies differ by more than `threshold`
+    (the jump size the polish pass already treats as rough), worst
+    first, capped at `limit`, each with its positions and both songs
+    so the spot can be found in the playlist. A smooth order gets
+    one line saying so, with its biggest jump, instead of silence
+    that could mean the check never ran. Print-only: it describes an
+    order already computed and changes nothing. Returns None when
+    there is no pair to judge (fewer than two songs, or energies
+    that do not line up with the tracks).
+    """
+    if len(tracks) < 2 or len(energies) != len(tracks):
+        return None
+    jumps = [
+        (abs(energies[i + 1] - energies[i]), i)
+        for i in range(len(tracks) - 1)
+    ]
+    rough = sorted(
+        (jump for jump in jumps if jump[0] > threshold),
+        key=lambda jump: (-jump[0], jump[1]),
+    )
+    if not rough:
+        biggest = max(jump for jump, _ in jumps)
+        return [
+            f"Flow transitions: no rough jumps "
+            f"(biggest step {biggest} energy, rough is over {threshold})."
+        ]
+    noun = "jump" if len(rough) == 1 else "jumps"
+    lines = [
+        f"Flow transitions: {len(rough)} rough {noun} "
+        f"(over {threshold} energy), worst first:"
+    ]
+    for jump, i in rough[: max(1, int(limit))]:
+        before, after = tracks[i], tracks[i + 1]
+        lines.append(
+            f"  #{i + 1} {before.artist} - {before.name} "
+            f"(energy {energies[i]}) -> #{i + 2} {after.artist} - "
+            f"{after.name} (energy {energies[i + 1]}), jump {jump}"
+        )
+    hidden = len(rough) - (len(lines) - 1)
+    if hidden > 0:
+        lines.append(f"  ... and {hidden} more rough "
+                     f"{'jump' if hidden == 1 else 'jumps'}")
+    return lines
+
+
 def _rescale_arc_target(
     fixed: float, arc_lo: int | None, arc_hi: int | None
 ) -> float:

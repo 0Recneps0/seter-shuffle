@@ -35,6 +35,16 @@ Design rules (same spirit as the rest of the core):
 - BOUNDED. A per-run time budget and a consecutive-failure limit stop
   a stuck model from hanging the daily run; whatever was tagged so
   far is kept.
+- LIVE PROGRESS (2026-12-13, Spencer's request). Every song actually
+  fetched is listed as its batch or single retry returns, with a
+  running count and total, artist and title, and the fetched energy
+  and mood when available; a song that was attempted and failed is
+  listed as failed when it fails. Each line is flushed immediately,
+  so it appears during the run in the terminal and in the daily log
+  (which captures stderr) instead of the run staying silent until
+  the final summary. Cached songs get no individual line, and songs
+  never attempted because tagging stopped are covered by the stopped
+  line, not listed one by one.
 - ON-DEVICE BY DEFAULT. Uses `--model system` (the default). Songs'
   title/artist/genre/year/BPM leave the machine only if the caller
   passes a different --model in extra_args (for example `pcc`).
@@ -503,6 +513,17 @@ def _is_json_object(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _stderr_log(msg: str) -> None:
+    """Default log/progress sink: stderr, flushed per line.
+
+    The flush is the point (2026-12-13): run.sh pipes stderr through
+    tee into the daily log, and a buffered line would sit invisible
+    until the process ends, which is exactly the silence the live
+    per-song lines exist to break.
+    """
+    print(msg, file=sys.stderr, flush=True)
+
+
 class FlowTagger:
     """Callable for prepare_flow(tagger=...): tags pool tracks, cached.
 
@@ -512,6 +533,12 @@ class FlowTagger:
     and its tag signature covers the overview text, so a song is
     re-tagged when its overview appears or changes. A track with
     no overview tags exactly as before.
+
+    `progress` receives one live line per fetched or failed song
+    (see the module docstring); it defaults to `log`, so a caller
+    that silences `log` silences progress too, and the CLI passes a
+    no-op progress sink under --quiet while keeping `log` for the
+    stopped line, which is an error.
     """
 
     def __init__(
@@ -525,6 +552,7 @@ class FlowTagger:
         log: Callable[[str], None] | None = None,
         overviews: "OverviewStore | None" = None,
         overviews_enabled: bool = True,
+        progress: Callable[[str], None] | None = None,
     ):
         self.cache = cache
         self.client = client
@@ -532,12 +560,38 @@ class FlowTagger:
         self.time_budget = time_budget
         self.max_failures = max(1, max_consecutive_failures)
         self.clock = clock
-        self.log = log or (lambda msg: print(msg, file=sys.stderr))
+        self.log = log or _stderr_log
+        self.progress = progress if progress is not None else self.log
         self.overviews = overviews
         self.overviews_enabled = overviews_enabled
         self.stats = {"cached": 0, "tagged": 0, "failed": 0, "skipped": 0}
         self.stopped: str | None = None
         self._started = 0.0
+        self._progress_done = 0
+        self._progress_total = 0
+        self._pending_stop: str | None = None
+
+    def _emit_progress(self, track: Track, tag: AiTag | None) -> None:
+        """One live line for a song whose fetch just resolved.
+
+        Called the moment a batch or single retry returns, never
+        batched up for the summary. The count is over songs that
+        needed fetching this run, so cached songs are not in the
+        total and get no line.
+        """
+        self._progress_done += 1
+        artist = _field(track.artist, 200) or "unknown artist"
+        name = _field(track.name, 200) or "unknown title"
+        if tag is None:
+            detail = "failed, keeping heuristic energy"
+        elif tag.mood:
+            detail = f"energy {tag.energy}, mood {tag.mood}"
+        else:
+            detail = f"energy {tag.energy}"
+        self.progress(
+            f"AI tag {self._progress_done}/{self._progress_total}: "
+            f"{artist} - {name} ({detail})"
+        )
 
     def _overview_for(self, track: Track) -> str | None:
         """The track's overview .txt, or None when overviews are
@@ -578,6 +632,9 @@ class FlowTagger:
     def _tag_missing(self, need: list[Track], result: dict[str, AiTag]) -> None:
         self._started = self.clock()
         started = self._started
+        self._progress_done = 0
+        self._progress_total = len(need)
+        self._pending_stop = None
         try:
             self.client.ensure_schemas()
         except AiUnavailable as exc:
@@ -595,12 +652,9 @@ class FlowTagger:
                 break
             size = self.batch_size if batch_schema is not None else 1
             chunk = need[i : i + size]
+            chunk_start = i
             i += size
-            try:
-                got = self._tag_chunk(chunk, batch_schema)
-            except AiUnavailable as exc:
-                self._stop(str(exc), len(need) - (i - len(chunk)))
-                break
+            got, resolved = self._tag_chunk(chunk, batch_schema)
             if got:
                 failures = 0
             else:
@@ -609,47 +663,88 @@ class FlowTagger:
                 self.cache.put(t, tag, self._overview_for(t))
                 result[t.persistent_id] = tag
             self.stats["tagged"] += len(got)
-            self.stats["failed"] += len(chunk) - len(got)
+            self.stats["failed"] += resolved - len(got)
             if got:
                 self.cache.save()
+            if self._pending_stop is not None:
+                # Songs already fetched in this chunk stay tagged
+                # (their progress lines already went out); only the
+                # never-attempted remainder counts as skipped.
+                self._stop(
+                    self._pending_stop,
+                    len(need) - chunk_start - resolved,
+                )
+                break
 
     def _tag_chunk(
         self, chunk: list[Track], batch_schema: Path | None
-    ) -> list[tuple[Track, AiTag]]:
-        """Tag one batch; retry songs the batch missed one at a time."""
+    ) -> tuple[list[tuple[Track, AiTag]], int]:
+        """Tag one batch; retry songs the batch missed one at a time.
+
+        Returns (tagged, resolved): resolved counts every song whose
+        outcome was listed live, tagged or failed. Progress lines go
+        out as each call returns: batch successes right after the
+        batch, then each single retry as it lands. An AiUnavailable
+        partway through sets _pending_stop instead of raising, so
+        songs already fetched in the chunk are kept.
+        """
         done: dict[int, AiTag] = {}
+        resolved = 0
         chunk_overviews = {
             t.persistent_id: ov
             for t in chunk
             if (ov := self._overview_for(t)) is not None
         }
         if batch_schema is not None and len(chunk) > 1:
-            out = self.client.respond(chunk, batch_schema, chunk_overviews)
+            try:
+                out = self.client.respond(chunk, batch_schema, chunk_overviews)
+            except AiUnavailable as exc:
+                self._pending_stop = str(exc)
+                return [], 0
             if out is not None:
                 try:
                     done = validate_tags(out, list(range(1, len(chunk) + 1)))
                 except ValueError:
                     done = {}
+            for n in sorted(done):
+                self._emit_progress(chunk[n - 1], done[n])
+                resolved += 1
         for n, t in enumerate(chunk, start=1):
             if n in done:
                 continue
             if self.clock() - self._started > self.time_budget:
-                break  # a stuck model must not run a 20-call retry past the budget
-            out = self.client.respond(
-                [t], self.client.item_schema,  # type: ignore[arg-type]
-                {t.persistent_id: ov}
-                if (ov := self._overview_for(t)) is not None
-                else None,
-            )
-            if out is None:
-                continue
+                # A stuck model must not run a 20-call retry past the
+                # budget. The rest of this chunk was counted failed
+                # before live lines existed; list each one as it is
+                # given up on, then the outer loop stops the run.
+                for m in range(n, len(chunk) + 1):
+                    if m not in done:
+                        self._emit_progress(chunk[m - 1], None)
+                        resolved += 1
+                break
             try:
-                one = validate_tags(out, [1])
-            except ValueError:
-                continue
-            if 1 in one:
-                done[n] = one[1]
-        return [(chunk[n - 1], tag) for n, tag in sorted(done.items())]
+                out = self.client.respond(
+                    [t], self.client.item_schema,  # type: ignore[arg-type]
+                    {t.persistent_id: ov}
+                    if (ov := self._overview_for(t)) is not None
+                    else None,
+                )
+            except AiUnavailable as exc:
+                self._emit_progress(t, None)
+                resolved += 1
+                self._pending_stop = str(exc)
+                break
+            tag = None
+            if out is not None:
+                try:
+                    tag = validate_tags(out, [1]).get(1)
+                except ValueError:
+                    tag = None
+            if tag is not None:
+                done[n] = tag
+            self._emit_progress(t, tag)
+            resolved += 1
+        return [(chunk[n - 1], tag) for n, tag in sorted(done.items())], resolved
 
     def _stop(self, reason: str, remaining: int) -> None:
         self.stopped = reason

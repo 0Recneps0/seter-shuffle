@@ -97,6 +97,7 @@ from .flow import (
     flow_arc_chart,
     flow_arc_summary,
     flow_runtime_summary,
+    flow_transition_report,
     normalize_flow_shape,
     prepare_flow,
 )
@@ -724,6 +725,13 @@ def _run(args: argparse.Namespace) -> int:
                 time_budget=float(os.environ.get("SETER_AI_BUDGET", "600")),
                 overviews=overview_store,
                 overviews_enabled=settings.ai_overviews,
+                # Live per-song AI tag lines go to stderr (flushed in
+                # ai_tags._stderr_log) so they show in the terminal
+                # and the daily log while fetching, not just in the
+                # summary below. --quiet prints nothing but errors,
+                # so progress is silenced there; the stopped line
+                # still prints through the default log.
+                progress=(lambda msg: None) if args.quiet else None,
             )
         ordered, flow_energies, eligible = prepare_flow(
             tracks, settings, rng, tagger=tagger
@@ -731,7 +739,7 @@ def _run(args: argparse.Namespace) -> int:
         energies = flow_energies
         header = f"Flow: {len(ordered)} songs from {eligible} eligible tracks."
         if tagger is not None and not args.quiet:
-            print(tagger.summary(), file=sys.stderr)
+            print(tagger.summary(), file=sys.stderr, flush=True)
         if command in ("flowPreview", "flow-preview"):
             header += " Nothing was changed."
     else:  # argparse prevents this; kept so a new command fails loudly
@@ -781,6 +789,8 @@ def _run(args: argparse.Namespace) -> int:
             runtime = flow_runtime_summary(ordered)
             if runtime is not None:
                 print(runtime)
+            for row in flow_transition_report(ordered, energies) or []:
+                print(row)
         if command in ("rediscover", "rediscover-preview"):
             summary = rediscover_summary(
                 ordered, now, settings.featuring_is_same_artist

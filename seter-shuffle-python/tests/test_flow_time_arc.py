@@ -320,7 +320,10 @@ class CliRuntimeLineTests(unittest.TestCase):
             i for i, line in enumerate(lines)
             if line.startswith("Flow runtime:")
         )
-        self.assertEqual(runtime_idx, len(lines) - 1)
+        # 2026-12-14: the rough-transition report follows it.
+        self.assertTrue(
+            lines[runtime_idx + 1].startswith("Flow transitions:")
+        )
 
     def test_no_runtime_line_without_durations(self):
         proc = self._run_preview(self._records(False))

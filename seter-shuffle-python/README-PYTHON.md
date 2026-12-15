@@ -19,6 +19,67 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-14: Flow names its rough transitions
+(not stable, not installed anywhere, on top of the v3.5 stable
+tree plus the 2026-12-11 time-aware arc, the 2026-12-12 polish
+pass, and the unpublished 2026-12-13 live AI-tag listing, which
+ships in this same build). The arc summary and chart show the
+whole shape but never say where the order actually lurches, and
+one big cliff can hide inside a smooth-looking chart bucket. Now
+`flow` and `flowPreview` print a transition report under the
+chart and runtime line: every neighbouring pair whose energies
+differ by more than 15 (the jump size the polish pass already
+charges for), worst first, capped at five with the rest counted,
+each naming its positions and both songs so the spot is findable
+in the playlist, like `#12 A - Song (energy 38) -> #13 B - Other
+(energy 81), jump 43`. A smooth order prints one line saying so
+with its biggest step instead of silence. Print-only: the order
+itself does not change. Mac test if he wants it:
+`./run.sh flowPreview` and read the report under the chart.
+Tests: 971 pass here (965 baseline + 6 new in
+tests/test_flow_transition_report.py, covering worst-first
+ordering with exact lines, the at-threshold step not counting,
+the five-line cap with the remainder counted, the smooth-order
+line, no-pair cases, and a CLI preview run proving the report
+prints after the chart; four older pinned-output tests updated
+for the new tail lines). Mutation check: counting a jump of
+exactly 15 as rough fails 2 of the new tests. Only flow.py,
+cli.py, tests, and the docs changed; no bridge or run.sh file,
+so no new untested-on-Mac bridge code.
+
+EXPERIMENTAL 2026-12-13: Flow lists each AI tag live as it is
+fetched (not stable, not installed anywhere, on top of the v3.5
+stable tree plus the 2026-12-11 time-aware arc and the 2026-12-12
+polish pass). Spencer asked for it 2026-12-13: while Flow was
+fetching AI tags the run stayed silent until the final "AI tags:"
+summary, so a long fetch looked stuck. Now every song that needs
+fetching gets one line the moment its batch or single retry
+returns, on stderr, flushed immediately so it shows during the run
+in the terminal and in the daily log (run.sh captures stderr
+there): `AI tag 3/45: Artist - Title (energy 72, mood driving)`,
+energy alone when the model returned no usable mood, and
+`(failed, keeping heuristic energy)` for a song that was attempted
+and failed, listed when it fails. The count is over songs that
+needed fetching this run; cached songs get no individual line and
+are not in the total, and songs never attempted because tagging
+stopped (license, time budget, failure limit) are covered by the
+existing stopped line instead of listed one by one. `--quiet`
+suppresses the progress lines and the summary, errors still print.
+Fixed along the way: if `fm` becomes unavailable partway through a
+chunk, songs already fetched in that chunk now stay tagged and
+cached instead of being discarded with the chunk. Mac test if he
+wants it: `./run.sh flowPreview` with AI on and uncached songs in
+the pool, and watch the lines land during the fetch. Tests: 965
+pass here (956 baseline + 9 new in tests/test_ai_tag_progress.py,
+including a fake-`fm` snapshot proving the first batch's lines are
+out before the second batch is even called, and a flush-per-line
+check on the default stderr sink). A mutation check buffering the
+lines instead of emitting them fails 8 of the 9 new tests. Only
+ai_tags.py, cli.py, the new test file, and the docs changed; no
+bridge, run.sh, flow, or installer file, so nothing here is
+untested-on-Mac bridge code, though the live lines themselves
+still want one real Mac Flow run to eyeball.
+
 EXPERIMENTAL 2026-12-12: Flow gets a polish pass after the greedy
 walk (not stable, not installed anywhere, on top of the v3.5 stable
 tree plus exp-2026-12-06.1 and the unpublished 2026-12-11

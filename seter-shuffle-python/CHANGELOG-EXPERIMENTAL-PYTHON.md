@@ -7,6 +7,112 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-14 — EXPERIMENTAL: Flow names its rough transitions (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus the 2026-12-11 time-aware arc, the 2026-12-12 polish pass,
+and the unpublished 2026-12-13 live AI-tag listing, which ships
+in this same build (its push did not complete on 2026-12-13).
+
+What changed, nothing else:
+- `flow` and `flowPreview` now print a rough-transition report
+  under the arc chart and runtime line
+  (`flow_transition_report` in seter_shuffle/flow.py, wired in
+  cli.py): every neighbouring pair whose energies differ by more
+  than 15, the jump size the polish pass already charges for,
+  worst first, capped at five with the remainder counted. Each
+  line names both positions and both songs with their energies
+  and the jump size, so a lurch the chart bucketed away is
+  findable in the playlist. A smooth order prints one line
+  saying so with its biggest step, so silence never means the
+  check did not run. Fewer than two songs, or energies that do
+  not line up with the tracks, prints nothing.
+- Print-only: ordering, files, and playlists are untouched, and
+  `--quiet` still suppresses it with the rest of the preview.
+- Tests: 971 pass (965 + 6 new in
+  tests/test_flow_transition_report.py: exact worst-first lines,
+  a jump of exactly 15 not counting as rough, the five-line cap
+  with the rest counted and equal jumps in playlist order, the
+  smooth-order line, no-pair cases, and a CLI flowPreview run
+  proving the report prints after the chart). Four older
+  pinned-output tests updated for the new tail lines (arc
+  summary tail x2, chart rows, runtime line position), each
+  noting the 2026-12-14 report. Mutation check: counting a jump
+  of exactly 15 as rough fails 2 of the 6 new tests.
+- Known limits: energy is the only signal in the report; a
+  same-energy genre clash still will not show. No bridge or
+  run.sh change, so no new untested-on-Mac bridge code, but the
+  report (and the 2026-12-13 live AI-tag lines shipping with
+  it) still want one real Mac Flow run to eyeball. Mac spot
+  check if he wants it: `./run.sh flowPreview`, read the report
+  under the chart, and with AI on and uncached songs in the
+  pool, watch the AI tag lines land during the fetch.
+
+## 2026-12-13 — EXPERIMENTAL: Flow lists each AI tag live as it is fetched (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus the 2026-12-11 time-aware arc and the 2026-12-12 polish pass.
+Spencer asked for this 2026-12-13 for the next experimental build.
+
+What changed, nothing else:
+- While Flow fetches AI tags, each song is listed live as it is
+  fetched instead of the run staying silent until the final
+  "AI tags:" summary. One line per song that needed fetching,
+  emitted the moment its batch or single retry returns
+  (`FlowTagger._emit_progress` in seter_shuffle/ai_tags.py):
+  `AI tag 3/45: Artist - Title (energy 72, mood driving)`, with
+  the running count and total, artist and title, and the fetched
+  energy and mood when available (energy alone when the model
+  returned no usable mood). A song attempted and failed lists as
+  `(failed, keeping heuristic energy)` when it fails. Lines go to
+  stderr through `_stderr_log`, which flushes every line, so they
+  appear during the run in the terminal and in the daily log
+  (run.sh captures stderr into daily.log / run.log via tee). The
+  final summary line in cli.py now flushes too.
+- Cached songs get no individual line and are not in the total:
+  the count is over songs that needed fetching this run, so a
+  fully cached run lists nothing. Songs never attempted because
+  tagging stopped (license not accepted, time budget, consecutive
+  failures, `fm` missing) are not listed one by one; the existing
+  "AI tagging stopped: ...; N songs keep heuristic energy" line
+  covers them, so an early stop does not flood the log with the
+  whole pool. Songs given up on inside a chunk when the time
+  budget runs out mid-retry are listed as failed, matching how
+  they were already counted.
+- `--quiet` suppresses the progress lines and the summary (it
+  prints nothing but errors); the stopped line still prints.
+  Callers that pass a silent `log` get silent progress too, since
+  progress defaults to the log sink.
+- Fixed along the way: an AiUnavailable partway through a chunk
+  (for example the license wall on a single-song retry after a
+  partly successful batch) used to discard the whole chunk,
+  including songs already fetched. Those songs now stay tagged
+  and cached, the attempted song lists as failed, and only the
+  never-attempted remainder counts as skipped.
+- Tests: 965 pass (956 + 9 new in tests/test_ai_tag_progress.py,
+  covering lines emitted during tagging proven by a fake-`fm`
+  runner snapshotting the progress sink at each respond call
+  (first batch's lines out before the second batch is called),
+  exact line format with count/total/artist/title/energy/mood,
+  cached songs getting no line and not counting in the total,
+  failure lines, retry lines landing after batch lines, energy
+  without mood, the mid-chunk-unavailable partial keep, a
+  flush-per-line check on the default stderr sink, and CLI runs
+  proving progress precedes the summary on stderr and --quiet
+  suppresses both). Mutation check: buffering the lines instead
+  of emitting them fails 8 of the 9 new tests.
+- Known limits: a batch of 20 still returns all at once, so its
+  20 lines land together when the batch returns; the liveness is
+  per batch or per single retry, which is as fine as `fm` allows.
+  No bridge or run.sh change, so no new untested-on-Mac bridge
+  code, but the live lines still want one real Mac Flow run to
+  eyeball. Mac spot check if he wants it: `./run.sh flowPreview`
+  with AI on and uncached songs in the pool, watch the lines land
+  during the fetch, then check they are in the daily log after a
+  daily run.
+
 ## 2026-12-12 — EXPERIMENTAL: Flow polish pass, nearby swaps that strictly lower the order's cost (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

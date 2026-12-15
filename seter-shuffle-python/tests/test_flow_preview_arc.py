@@ -23,7 +23,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from seter_shuffle.flow import flow_arc_chart, flow_arc_summary, prepare_flow
+from seter_shuffle.flow import (
+    flow_arc_chart,
+    flow_arc_summary,
+    flow_transition_report,
+    prepare_flow,
+)
 from seter_shuffle.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,18 +93,22 @@ class FlowArcSummaryTests(unittest.TestCase):
         from seter_shuffle.tracks import track_from_dict
 
         lib_tracks = [track_from_dict(r) for r in records]
-        _ordered, energies, _eligible = prepare_flow(
+        ordered, energies, _eligible = prepare_flow(
             lib_tracks, Settings(), random.Random(7))
         expected = flow_arc_summary(energies)
         self.assertIsNotNone(expected)
         self.assertEqual(len(energies), 30)
         self.assertIn(expected, proc.stdout)
         # The summary comes after the capped preview list, not buried
-        # in it, and the chart follows it (2026-12-06): the chart is
-        # the tail of the output.
+        # in it, and the chart follows it (2026-12-06).
         lines = proc.stdout.rstrip().splitlines()
         summary_idx = lines.index(expected)
-        self.assertEqual(lines[summary_idx + 1:], flow_arc_chart(energies))
+        # 2026-12-14: the rough-transition report follows the chart.
+        self.assertEqual(
+            lines[summary_idx + 1:],
+            flow_arc_chart(energies)
+            + flow_transition_report(ordered, energies),
+        )
 
     def test_cli_plain_flow_prints_summary(self):
         # 2026-11-13: the real `flow` command prints the same arc
@@ -132,7 +141,7 @@ class FlowArcSummaryTests(unittest.TestCase):
         from seter_shuffle.tracks import track_from_dict
 
         lib_tracks = [track_from_dict(r) for r in records]
-        _ordered, energies, _eligible = prepare_flow(
+        ordered, energies, _eligible = prepare_flow(
             lib_tracks, Settings(), random.Random(7))
         expected = flow_arc_summary(energies)
         self.assertIsNotNone(expected)
@@ -140,7 +149,12 @@ class FlowArcSummaryTests(unittest.TestCase):
         self.assertIn(expected, proc.stdout)
         lines = proc.stdout.rstrip().splitlines()
         summary_idx = lines.index(expected)
-        self.assertEqual(lines[summary_idx + 1:], flow_arc_chart(energies))
+        # 2026-12-14: the rough-transition report follows the chart.
+        self.assertEqual(
+            lines[summary_idx + 1:],
+            flow_arc_chart(energies)
+            + flow_transition_report(ordered, energies),
+        )
 
     def test_cli_plain_flow_quiet_suppresses_summary(self):
         records = [
