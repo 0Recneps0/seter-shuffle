@@ -19,6 +19,33 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-15: Flow polish learns relocate moves
+(not stable, not installed anywhere, on top of exp-2026-12-14.1).
+The polish pass after the greedy walk only swapped pairs of nearby
+songs, so every song between a swapped pair stayed put. Some
+orders no single swap can fix are one relocation away: a song a
+few slots from where it belongs, where moving it there (shifting
+the songs between by one) lowers the cost but trading it with the
+song at its home slot does not. The polish now also relocates each
+interior song up to 6 positions either way, under the swap rules:
+strict cost improvement only, opener and closer never move, no new
+back-to-back artist or album repeat. The move kinds run in phases
+(swaps converge, then relocations, then swaps again), because
+interleaving them measured worse than swap-only on some pools;
+phases guarantee the result never costs more than the old polish.
+On synthetic pools (30 seeds, 50 picked) a small 60-song pool's
+cost fell a further 5.96 on average and a bimodal pool 7.67,
+while a dense 200-song pool barely moved. Nothing new to
+configure. Mac test if he wants it: `./run.sh flowPreview` and
+read the arc chart and transition report; the order itself is the
+change. Tests: 976 pass here (971 baseline + 5 new in
+tests/test_flow_relocate_polish.py, including a pinned pool where
+swaps converge at cost 229.5 and relocation reaches 227.25, and a
+brute-force local-optimum check under the full cost). A mutation
+check (relocate window 0) fails the pinned test. Only flow.py,
+tests, and the docs changed; no bridge or run.sh file, so no new
+untested-on-Mac bridge code.
+
 EXPERIMENTAL 2026-12-14: Flow names its rough transitions
 (not stable, not installed anywhere, on top of the v3.5 stable
 tree plus the 2026-12-11 time-aware arc, the 2026-12-12 polish

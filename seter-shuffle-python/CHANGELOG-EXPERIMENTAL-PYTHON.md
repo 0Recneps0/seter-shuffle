@@ -7,6 +7,62 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-15 — EXPERIMENTAL: Flow polish learns relocate moves (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-14.1 (time-aware arc, swap polish, live AI-tag
+listing, rough-transition report).
+
+What changed, nothing else:
+- The Flow polish pass only swapped pairs of nearby songs, so
+  every song between a swapped pair stayed put. Some orders no
+  single swap can fix are one relocation away: a song a few slots
+  from where it belongs, where moving it there (shifting the
+  songs between by one) lowers the cost but trading it with the
+  song at its home slot does not, because that song then lands in
+  the wrong place. The polish now also relocates each interior
+  song up to 6 positions either way (`relocate_pass` in
+  seter_shuffle/flow.py), under exactly the swap rules: kept only
+  when it strictly lowers the order's total cost (arc miss,
+  directional, genre, year, flat repeat, mood, artist/album
+  spacing, energy jumps past 15), opener and closer never move,
+  no new back-to-back artist or album repeat.
+- The two move kinds run in phases, not interleaved: swaps
+  converge first (that phase is the old polish exactly), then
+  relocations, then swaps again, alternating until a relocation
+  phase improves nothing. Interleaving was tried first and the
+  tests caught it ending worse than swap-only on some pools (an
+  early relocation blocks a better swap sequence; greedy paths
+  are not interchangeable). Phases guarantee the result never
+  costs more than the swap-only polish.
+- Measured here on synthetic pools (30 seeds each, 50 picked,
+  relocation after the swap polish converged): a small 60-song
+  pool's cost fell a further 5.96 on average (22 of 30 runs
+  improved, 2.33 moves per run), a bimodal cold/hot pool fell
+  7.67 (18 of 30, jumps over 20 fell 2.13 to 2.00), a dense
+  200-song pool barely moved (0.28, 5 of 30). Relocation earns
+  its keep where the pool is too thin for swaps to fix the order.
+  Synthetic pools, not his library. A 400-song set polishes in
+  about 3.2s count-based and 4.1s time-aware here (was about
+  2.5s swap-only); the default 50-song set is unchanged in feel.
+- Tests: 976 pass (971 + 5 new in
+  tests/test_flow_relocate_polish.py: a pinned pool where swaps
+  converge at cost 229.5 and relocation reaches 227.25, cost
+  never rising vs swap-only with ends fixed and no new
+  back-to-back repeats over 20 pools, the final order brute-force
+  checked as a local optimum under the full cost for every swap
+  and relocation in the window, time-aware orders valid and no
+  worse under their own clock targets, small sets and
+  determinism). No older pinned orders changed. Mutation check:
+  relocate window 0 fails the pinned test.
+- Known limits: relocation is still local (6 positions) and the
+  cost is still a definition, not a listening test; a dense pool
+  gains almost nothing. No bridge or run.sh change, so no new
+  untested-on-Mac bridge code. Mac spot check if he wants it:
+  `./run.sh flowPreview` and read the arc chart and transition
+  report; the order itself is the change.
+
 ## 2026-12-14 — EXPERIMENTAL: Flow names its rough transitions (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
