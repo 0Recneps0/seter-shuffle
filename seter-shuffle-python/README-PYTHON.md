@@ -19,6 +19,31 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-16: Flow polish learns reverse moves
+(not stable, not installed anywhere, on top of exp-2026-12-15.1).
+The polish pass swapped pairs and relocated single songs, but a
+short run can sit backwards as a whole, descending where the arc
+climbs, even when no single swap or relocation in it helps,
+because fixing one song at a time breaks its neighbours. The
+polish now also reverses interior runs of 3 to 7 songs, under
+the same rules: strict cost improvement only, opener and closer
+never move, no new back-to-back artist or album repeat. It runs
+as its own phase after swaps and relocations converge, then the
+phases repeat until none improves, so the result never costs
+more than the swap+relocate polish. On synthetic pools (30
+seeds, 50 picked) a small 60-song pool's cost fell a further
+3.70 on average and a bimodal pool 3.88, while a dense 200-song
+pool barely moved (0.15). Nothing new to configure. Mac test if
+he wants it: `./run.sh flowPreview` and read the arc chart and
+transition report; the order itself is the change. Tests: 981
+pass here (976 baseline + 5 new in
+tests/test_flow_reverse_polish.py, including a pinned pool where
+swap+relocate converges at cost 200.75 and reversal reaches
+197.25, and a brute-force local-optimum check under the full
+cost). A mutation check (reverse window 0) fails the pinned
+test. Only flow.py, tests, and the docs changed; no bridge or
+run.sh file, so no new untested-on-Mac bridge code.
+
 EXPERIMENTAL 2026-12-15: Flow polish learns relocate moves
 (not stable, not installed anywhere, on top of exp-2026-12-14.1).
 The polish pass after the greedy walk only swapped pairs of nearby

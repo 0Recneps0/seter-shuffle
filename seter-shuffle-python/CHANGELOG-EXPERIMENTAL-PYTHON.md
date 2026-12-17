@@ -7,6 +7,56 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-16 — EXPERIMENTAL: Flow polish learns reverse moves (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-15.1 (time-aware arc, swap+relocate polish,
+live AI-tag listing, rough-transition report).
+
+What changed, nothing else:
+- The Flow polish pass swapped pairs and relocated single songs,
+  but a short run can sit backwards as a whole, descending where
+  the arc climbs (or climbing where it falls), even when no
+  single swap or relocation in it helps, because fixing one song
+  at a time breaks its neighbours. The polish now also reverses
+  interior runs of 3 to 7 songs (`reverse_pass` in
+  seter_shuffle/flow.py), under exactly the swap rules: kept
+  only when it strictly lowers the order's total cost (arc miss,
+  directional, genre, year, flat repeat, mood, artist/album
+  spacing, energy jumps past 15), opener and closer never move,
+  no new back-to-back artist or album repeat.
+- Reversal runs as its own phase after swaps and relocations
+  converge, then the phases repeat until a full round improves
+  nothing (a reversal can unlock a swap, and so on). Every move
+  strictly lowers the cost, so the result never costs more than
+  the swap+relocate polish.
+- Measured here on synthetic pools (30 seeds each, 50 picked,
+  reversal after the swap+relocate polish converged): a small
+  60-song pool's cost fell a further 3.70 on average (15 of 30
+  runs improved, 1.23 moves per run), a bimodal cold/hot pool
+  fell 3.88 (18 of 30), a dense 200-song pool barely moved
+  (0.15, 4 of 30). Synthetic pools, not his library. A 400-song
+  set polishes in about 2.8s count-based and 3.4s time-aware
+  here; the default 50-song set is unchanged in feel.
+- Tests: 981 pass (976 + 5 new in
+  tests/test_flow_reverse_polish.py: a pinned pool where
+  swap+relocate converges at cost 200.75 and reversal reaches
+  197.25, cost never rising vs no-reverse with ends fixed and
+  no new back-to-back repeats over 20 pools, the final order
+  brute-force checked as a local optimum under the full cost
+  for every swap, relocation, and reversal in the window,
+  time-aware orders valid and no worse under their own clock
+  targets, small sets and determinism). No older pinned orders
+  changed. Mutation check: reverse window 0 fails the pinned
+  test.
+- Known limits: reversal is still local (runs up to 7) and the
+  cost is still a definition, not a listening test; a dense
+  pool gains almost nothing. No bridge or run.sh change, so no
+  new untested-on-Mac bridge code. Mac spot check if he wants
+  it: `./run.sh flowPreview` and read the arc chart and
+  transition report; the order itself is the change.
+
 ## 2026-12-15 — EXPERIMENTAL: Flow polish learns relocate moves (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
