@@ -7,6 +7,57 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-17 — EXPERIMENTAL: Rediscover caps songs per album too (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-16.1 (Flow polish reverse moves).
+
+What changed, nothing else:
+- Rediscover capped songs per artist
+  (`rediscover_max_per_artist`, default 3), but one soundtrack
+  or compilation could still flood the picks: its tracks all
+  name different artists, so every one passed the cap. Picks
+  are now also capped per album at the same number
+  (`_sample_picks` in seter_shuffle/rediscover.py), so there
+  is no new setting to learn: 0 still means no limit, for
+  artists and albums alike. Album names match through the
+  existing `album_key` normalisation (case and extra spacing
+  ignored), and blank album tags never count against each
+  other, matching album spacing elsewhere.
+- The staged relaxation is unchanged in shape: both rules,
+  then cooldown only (caps relaxed), then caps only, then
+  neither, then the weight-ordered fill. A pool too small to
+  fill under the caps therefore breaks a cap before it
+  repeats a song picked inside the cooldown window, exactly
+  as the artist cap already behaved.
+- The Rediscover summary line now ends with the max per album
+  next to the max per artist (`rediscover_summary`), left out
+  when no pick names an album, so `rediscover-preview` shows
+  whether one album dominates the list.
+- Measured here on a synthetic pool (20 heavy soundtrack
+  songs, favorited and 5-star, in a 100-song pool, 30 picks,
+  cap 3, 30 seeds): soundtrack picks fell from 16.8 on
+  average (max 20, two thirds of the playlist) to exactly 3
+  every run. Synthetic pool, not his library.
+- Tests: 987 pass (981 + 6 new in
+  tests/test_rediscover_album_cap.py: a 10-track soundtrack
+  held to the cap over 30 seeds with the playlist still
+  filling, case/spacing variants of one album counting as
+  one, caps relaxing before a cooldown repeat, cap 0 meaning
+  no album limit, and the summary clause present and omitted
+  for blank albums). No older pinned orders changed.
+  Mutation check: disabling the album cap fails 2 of the 6
+  new tests.
+- Known limits: the album cap is tied to the artist cap's
+  number, so the two cannot be tuned separately; a beloved
+  album he wants more of means raising both. Same-album songs
+  by one artist were already capped by the artist rule, so
+  this only changes multi-artist albums. No bridge or run.sh
+  change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh rediscover-preview` and read
+  the max-per-album count in the summary line.
+
 ## 2026-12-16 — EXPERIMENTAL: Flow polish learns reverse moves (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

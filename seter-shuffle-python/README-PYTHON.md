@@ -19,6 +19,27 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-17: Rediscover caps songs per album too
+(not stable, not installed anywhere, on top of exp-2026-12-16.1).
+Rediscover capped songs per artist, but one soundtrack or
+compilation could still flood the picks, because its tracks all
+name different artists and every one passed the cap. The album
+cap shares the artist cap's number (default 3, 0 = no limit for
+both), so there is no new setting; blank album tags never count
+against each other, and album names match ignoring case and
+extra spacing. The caps still relax before the cooldown does,
+so a small pool fills instead of repeating a recent pick, and
+the summary line now ends with the max per album next to the
+max per artist. On a synthetic pool (20 heavy soundtrack songs
+in 100, 30 picks, cap 3, 30 seeds) soundtrack picks fell from
+16.8 on average (max 20) to exactly 3. Mac test if he wants
+it: `./run.sh rediscover-preview` and read the max-per-album
+count in the summary line. Tests: 987 pass here (981 baseline
++ 6 new in tests/test_rediscover_album_cap.py). A mutation
+check (album cap disabled) fails 2 of the 6. Only
+rediscover.py, tests, and the docs changed; no bridge or
+run.sh file, so no new untested-on-Mac bridge code.
+
 EXPERIMENTAL 2026-12-16: Flow polish learns reverse moves
 (not stable, not installed anywhere, on top of exp-2026-12-15.1).
 The polish pass swapped pairs and relocated single songs, but a

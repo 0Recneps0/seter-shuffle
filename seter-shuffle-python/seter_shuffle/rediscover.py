@@ -21,27 +21,33 @@ Rules (see the v2.6 header, reproduced here so this module stands alone):
       (1-2 stars) x0.25; then divided by (1 + skips / 2)
     forgotten: days since last play (or add) / stale_days, capped at 5x;
       no multiplier when no date exists.
-- VARIETY: at most `rediscover_max_per_artist` songs per artist, and
+- VARIETY: at most `rediscover_max_per_artist` songs per artist and
+  the same number per album (2026-12-17 experimental: the artist cap
+  alone let one soundtrack or compilation flood the picks, since its
+  tracks all name different artists; the album cap shares the artist
+  cap's number and its 0 = no limit, so no new setting, and blank
+  album tags never count against each other), and
   nothing picked in the last `rediscover_cooldown_days` days (history
   file: one "YYYY-MM-DD<TAB>persistent_id" line per pick, same format
   as v2.6). If the pool is too small to fill the target, the rules are
   relaxed in stages rather than leaving the playlist short, and
   finally the highest-weight remaining candidates fill any
   remaining slots. The stages relax one rule at a time, in this order: (1) both rules
-  enforced, (2) cooldown enforced, artist cap relaxed, so a slot is
-  filled by an extra song from an already-picked artist before any
-  recently picked song is repeated, (3) artist cap enforced,
+  enforced, (2) cooldown enforced, artist/album caps relaxed, so a slot is
+  filled by an extra song from an already-picked artist or album before any
+  recently picked song is repeated, (3) artist/album caps enforced,
   cooldown relaxed, so a recently picked song is repeated before
-  the cap is broken as well, (4) neither rule enforced. v2.6
+  the caps are broken as well, (4) neither rule enforced. v2.6
   relaxed both rules in a single pass; this keeps that as the
   last resort only, so a small pool does not break the cooldown
-  when an artist-cap break would have filled the slot, or break
-  the cap when a cooldown break would have.
+  when a cap break would have filled the slot, or break
+  the caps when a cooldown break would have.
 - ORDER: picks are shuffled (Fisher-Yates) and spread by artist and
   album, so the playlist does not play best-songs-first and a
   soundtrack's tracks do not cluster together. rediscover-preview also
   prints a one-line summary of the whole pick list (never-played /
-  favorited / 4-5-star counts, forgotten range, max per artist), so
+  favorited / 4-5-star counts, forgotten range, max per artist and
+  per album), so
   the capped preview list does not hide what the picks are made of;
   the summary describes picks already computed and changes nothing.
 
@@ -150,18 +156,23 @@ def _sample_picks(
     candidates: list[Track],
     picked: list[int],
     picked_keys: list[str],
+    picked_album_keys: list[str],
     history_ids: set[str],
     target: int,
     settings: Settings,
     rng: random.Random,
     enforce_history: bool = True,
-    enforce_artist: bool = True,
-) -> tuple[list[int], list[str]]:
+    enforce_caps: bool = True,
+) -> tuple[list[int], list[str], list[str]]:
     """Weighted draws until target is reached or attempts run out.
 
     The two variety rules are enforced independently, so the caller
     can relax them one at a time (see pick_rediscover): cooldown
-    first, artist cap second, neither last.
+    first, artist/album caps second, neither last. The album cap
+    shares the artist cap's number (2026-12-17 experimental): one
+    soundtrack's tracks name different artists, so the artist cap
+    alone could not stop it flooding the picks. Blank album tags
+    never count, matching album spacing elsewhere.
     """
     max_attempts = target * 40 + 200
     attempts = 0
@@ -181,19 +192,20 @@ def _sample_picks(
         ok = True
         if enforce_history and track.persistent_id in history_ids:
             ok = False
-        if (
-            ok
-            and enforce_artist
-            and settings.rediscover_max_per_artist > 0
-            and key != ""
-            and picked_keys.count(key) >= settings.rediscover_max_per_artist
-        ):
-            ok = False
+        cap = settings.rediscover_max_per_artist
+        if ok and enforce_caps and cap > 0:
+            if key != "" and picked_keys.count(key) >= cap:
+                ok = False
+            else:
+                album = album_key(track.album)
+                if album != "" and picked_album_keys.count(album) >= cap:
+                    ok = False
         if ok:
             picked.append(idx)
             picked_keys.append(key)
+            picked_album_keys.append(album_key(track.album))
             picked_set.add(idx)
-    return picked, picked_keys
+    return picked, picked_keys, picked_album_keys
 
 
 def pick_rediscover(
@@ -241,13 +253,14 @@ def pick_rediscover(
         history = set(history_ids)
         picked_idx: list[int] = []
         picked_keys: list[str] = []
+        picked_album_keys: list[str] = []
         # Relax one rule at a time, in order: both rules, cooldown
-        # only, artist cap only, neither. A small pool therefore
-        # breaks the artist cap before it repeats a recent pick,
-        # and repeats a recent pick before it breaks both rules.
-        # The weight-ordered fill below still guarantees a full
-        # playlist when sampling alone cannot reach the target.
-        for enforce_history, enforce_artist in (
+        # only, artist/album caps only, neither. A small pool
+        # therefore breaks the caps before it repeats a recent
+        # pick, and repeats a recent pick before it breaks both
+        # rules. The weight-ordered fill below still guarantees a
+        # full playlist when sampling alone cannot reach the target.
+        for enforce_history, enforce_caps in (
             (True, True),
             (True, False),
             (False, True),
@@ -255,11 +268,11 @@ def pick_rediscover(
         ):
             if len(picked_idx) >= target:
                 break
-            picked_idx, picked_keys = _sample_picks(
+            picked_idx, picked_keys, picked_album_keys = _sample_picks(
                 cumulative, running, candidates, picked_idx, picked_keys,
-                history, target, settings, rng,
+                picked_album_keys, history, target, settings, rng,
                 enforce_history=enforce_history,
-                enforce_artist=enforce_artist,
+                enforce_caps=enforce_caps,
             )
         if len(picked_idx) < target:
             # Last resort only: sampling could not fill the target
@@ -317,7 +330,8 @@ def rediscover_summary(
     no pick with a usable date, the forgotten clause is left out
     rather than guessed. Picks with no artist string do not count
     toward the per-artist max, and when no pick names an artist at
-    all the max clause is left out too.
+    all the max clause is left out too. Blank album tags likewise
+    never count toward the per-album max.
     """
     if not picks:
         return None
@@ -343,6 +357,13 @@ def rediscover_summary(
             per_artist[key] = per_artist.get(key, 0) + 1
     if per_artist:
         parts.append(f"max {max(per_artist.values())} per artist")
+    per_album: dict[str, int] = {}
+    for track in picks:
+        key = album_key(track.album)
+        if key != "":
+            per_album[key] = per_album.get(key, 0) + 1
+    if per_album:
+        parts.append(f"max {max(per_album.values())} per album")
     return "Rediscover picks: " + ", ".join(parts) + "."
 
 
