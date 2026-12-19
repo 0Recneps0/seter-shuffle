@@ -27,6 +27,7 @@ from seter_shuffle.flow import (
     flow_arc_chart,
     flow_arc_summary,
     flow_transition_report,
+    flow_variety_summary,
     prepare_flow,
 )
 from seter_shuffle.settings import Settings
@@ -103,10 +104,12 @@ class FlowArcSummaryTests(unittest.TestCase):
         # in it, and the chart follows it (2026-12-06).
         lines = proc.stdout.rstrip().splitlines()
         summary_idx = lines.index(expected)
-        # 2026-12-14: the rough-transition report follows the chart.
+        # 2026-12-14: the rough-transition report follows the chart;
+        # 2026-12-18: the variety line sits between them.
         self.assertEqual(
             lines[summary_idx + 1:],
             flow_arc_chart(energies)
+            + [flow_variety_summary(ordered)]
             + flow_transition_report(ordered, energies),
         )
 
@@ -149,10 +152,12 @@ class FlowArcSummaryTests(unittest.TestCase):
         self.assertIn(expected, proc.stdout)
         lines = proc.stdout.rstrip().splitlines()
         summary_idx = lines.index(expected)
-        # 2026-12-14: the rough-transition report follows the chart.
+        # 2026-12-14: the rough-transition report follows the chart;
+        # 2026-12-18: the variety line sits between them.
         self.assertEqual(
             lines[summary_idx + 1:],
             flow_arc_chart(energies)
+            + [flow_variety_summary(ordered)]
             + flow_transition_report(ordered, energies),
         )
 

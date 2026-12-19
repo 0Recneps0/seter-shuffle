@@ -98,6 +98,7 @@ from .flow import (
     flow_arc_summary,
     flow_runtime_summary,
     flow_transition_report,
+    flow_variety_summary,
     normalize_flow_shape,
     prepare_flow,
 )
@@ -789,6 +790,13 @@ def _run(args: argparse.Namespace) -> int:
             runtime = flow_runtime_summary(ordered)
             if runtime is not None:
                 print(runtime)
+            variety = flow_variety_summary(
+                ordered,
+                settings.featuring_is_same_artist,
+                settings.split_collabs,
+            )
+            if variety is not None:
+                print(variety)
             for row in flow_transition_report(ordered, energies) or []:
                 print(row)
         if command in ("rediscover", "rediscover-preview"):

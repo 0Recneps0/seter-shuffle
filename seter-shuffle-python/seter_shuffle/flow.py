@@ -111,6 +111,22 @@ Songs that DO have BPM score exactly as in the AppleScript build.
   tracks are never spaced against each other. The window is the
   same `artist_spacing` setting, so there is nothing new to
   configure; shuffle is unchanged.
+- REPEAT-ARTIST / REPEAT-ALBUM COST (2026-12-18 experimental):
+  spacing only keeps repeats apart, it does not stop one artist
+  (or one soundtrack album) from filling the set a few slots
+  apart: measured here, a dominant artist whose songs fit the
+  arc took 17 of 50 picks, exactly the spacing limit, while 300
+  other artists sat in the pool. The walk now charges an
+  escalating cost for a fourth and later pick by the same artist,
+  and the same for a fourth and later pick from the same album
+  (blank keys never count; three free picks matches the
+  Rediscover per-artist cap's default): +5 for the fourth, +10
+  for the fifth, and so on. It is a soft cost, not a cap: a repeat that
+  fits the arc clearly better than every alternative still wins,
+  and a pool made of one artist ranks exactly as before because
+  every candidate pays alike. The preview prints a variety line
+  (distinct artists, max by one artist, max from one album) so
+  the balance is visible without counting the list by hand.
 - VIBE SCORE, NOT A TEMPO (2026-10-29 flow fix): the fallback energy
   is renamed in spirit, not in code: it is a vibe/arc score built
   only from fields already in the library dump. It never claims to
@@ -745,6 +761,50 @@ def flow_transition_report(
     return lines
 
 
+def flow_variety_summary(
+    tracks: Sequence[Track],
+    featuring_is_same_artist: bool = True,
+    split_collabs: bool = False,
+) -> str | None:
+    """One-line variety summary of a Flow order, for previews only.
+
+    The arc summary, chart, and transition report describe the
+    energy shape, but none of them say whether one artist filled
+    the set: spacing keeps repeats apart, so a dominant artist is
+    spread through the list and easy to miss in the first
+    `preview_show` songs. This line covers the whole ordered
+    list: distinct artists, the most songs by one artist, and the
+    most from one album, counted with the same artist/album keys
+    the walk spaces and charges repeats by. Blank artist/album
+    tags never count; a clause with nothing to count is left out,
+    and an order with neither named returns None rather than a
+    line of zeroes. It changes nothing.
+    """
+    if not tracks:
+        return None
+    per_artist: dict[str, int] = {}
+    per_album: dict[str, int] = {}
+    for track in tracks:
+        key = artist_compare_key(
+            track.artist, featuring_is_same_artist, split_collabs
+        )
+        if key != "":
+            per_artist[key] = per_artist.get(key, 0) + 1
+        album = album_key(track.album)
+        if album != "":
+            per_album[album] = per_album.get(album, 0) + 1
+    parts = []
+    if per_artist:
+        noun = "artist" if len(per_artist) == 1 else "artists"
+        parts.append(f"{len(per_artist)} {noun}")
+        parts.append(f"max {max(per_artist.values())} by one artist")
+    if per_album:
+        parts.append(f"max {max(per_album.values())} from one album")
+    if not parts:
+        return None
+    return "Flow variety: " + ", ".join(parts) + "."
+
+
 def _rescale_arc_target(
     fixed: float, arc_lo: int | None, arc_hi: int | None
 ) -> float:
@@ -998,6 +1058,26 @@ _STRANDED_PENALTY = 500
 # over vibe and over the stranded rule, exactly like a repeated
 # artist, and both are best effort.
 _ALBUM_SPACING_PENALTY = 1000
+
+
+# Repeat-artist / repeat-album cost (see the REPEAT cost docstring
+# above). The first _REPEAT_FREE_PICKS picks by one artist (or from
+# one album) are free; each further pick costs _REPEAT_STEP more
+# than the last (+5, +10, +15, ...; three free picks matches the
+# Rediscover per-artist cap's default), so variety wins near-ties and
+# keeps winning by more as one name fills the set, while a repeat
+# that fits the arc clearly better than any alternative still
+# lands. Far below spacing (1000) and the stranded rule (500) on
+# purpose: those still win over variety.
+_REPEAT_FREE_PICKS = 3
+_REPEAT_STEP = 5
+
+
+def _repeat_cost(already_picked: int) -> int:
+    """Walk cost for one more pick by an artist/album already in the set."""
+    if already_picked < _REPEAT_FREE_PICKS:
+        return 0
+    return (already_picked - _REPEAT_FREE_PICKS + 1) * _REPEAT_STEP
 
 
 # Polish pass (2026-12-12): the greedy walk picks each slot without
@@ -1390,7 +1470,12 @@ def flow_order(
     _ALBUM_SPACING_PENALTY (same 1000 as artist spacing), so a
     soundtrack or compilation cannot cluster even though its
     artists differ; when album_keys is None the walk behaves
-    exactly as before. A blank album key never counts. When
+    exactly as before. A blank album key never counts. A fourth and
+    later pick by the same artist, or from the same album, also
+    costs escalating extra (+5, +10, ...; see _repeat_cost), so one
+    name cannot fill the set a few slots apart unless it keeps
+    fitting the arc clearly better than every fresh alternative.
+    When
     `durations` covers at least 80% of the pool with usable values
     (and the set has at least 3 songs), the arc advances by elapsed
     listening time instead of song count (see _FlowClock): long
@@ -1416,6 +1501,8 @@ def flow_order(
     order: list[int] = []
     recent: list[str] = []
     recent_albums: list[str] = []
+    picked_artists: dict[str, int] = {}
+    picked_albums: dict[str, int] = {}
     prev_group: int | None = None
     prev_year: int | None = None
     prev_energy: int | None = None
@@ -1518,6 +1605,18 @@ def flow_order(
             album = album_keys[i]
             if album != "" and album in recent_albums:
                 cost += _ALBUM_SPACING_PENALTY
+            # Repeat cost: spacing keeps repeats apart but cannot
+            # stop one artist (or album) filling the set a few
+            # slots apart. A fourth and later pick by the same
+            # artist, or from the same album, costs escalating
+            # extra (see _repeat_cost), so a near-tie goes to a
+            # fresh name and only a clearly better arc fit repeats.
+            # Blank keys never count. The polish pass only reorders
+            # the picked set, so these counts are walk-only.
+            if key != "":
+                cost += _repeat_cost(picked_artists.get(key, 0))
+            if album != "":
+                cost += _repeat_cost(picked_albums.get(album, 0))
             # Tie-break: different genre from the previous pick (0)
             # beats the same genre (1); no previous pick means all
             # candidates tie on this axis.
@@ -1550,6 +1649,10 @@ def flow_order(
             recent_albums.append(album)
             while len(recent_albums) > spacing:
                 recent_albums.pop(0)
+        if key != "":
+            picked_artists[key] = picked_artists.get(key, 0) + 1
+        if album != "":
+            picked_albums[album] = picked_albums.get(album, 0) + 1
     return _polish_flow_order(
         order, energies, groups, years, artist_keys, album_keys,
         spacing, arc_lo, arc_hi, shape, moods, mood_weight, clock,

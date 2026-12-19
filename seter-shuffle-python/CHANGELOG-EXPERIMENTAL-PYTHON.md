@@ -7,6 +7,60 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-18 — EXPERIMENTAL: Flow charges repeats so one artist cannot fill the set (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-17.1 (Rediscover album cap).
+
+What changed, nothing else:
+- Artist and album spacing in the Flow walk only keep repeats
+  apart; neither stops one artist (or one soundtrack album,
+  through different artists) from filling the set a few slots
+  apart. Measured here before the change: a dominant artist with
+  100 arc-fitting songs in a 400 pool took 17 of 50 picks on
+  every seed, exactly the spacing limit, with 300 other artists
+  available. The walk now charges escalating extra for a fourth
+  and later pick by the same artist, and the same for a fourth
+  and later pick from the same album (`_repeat_cost` in
+  seter_shuffle/flow.py: +5, +10, +15, ...; three free picks
+  matches the Rediscover per-artist cap's default, so there is no
+  new setting; blank artist/album keys never count, and the two
+  costs stack for a same-artist same-album repeat).
+- Soft cost, not a cap: it sits far below spacing (1000) and the
+  stranded rule (500), a repeat that fits the arc clearly better
+  than every fresh alternative still lands, and a one-artist or
+  one-album pool ranks as before because every candidate pays
+  alike. The polish pass only reorders the picked set, so the
+  repeat counts are walk-only and polish rules are unchanged.
+- `flow` and `flowPreview` print a variety line under the chart
+  (`flow_variety_summary`): distinct artists, max by one artist,
+  max from one album, counted with the same keys the walk uses
+  (featuring and split-collabs settings included). Clauses with
+  nothing to count are left out.
+- Measured here on synthetic pools (50 picked, 30 seeds): the
+  dominant artist fell from 17.0 picks to 3.0, distinct artists
+  rose 34.0 to 48.0, arc RMS 0.57 to 0.59; the soundtrack-album
+  version (distinct artists, one album) fell 17.0 to 3.0 the
+  same way. Synthetic pools, not his library.
+- Tests: 994 pass (987 + 7 new in tests/test_flow_repeat_cost.py:
+  the cost ladder, dominant artist and soundtrack album held to
+  3 over 10 seeds each with the set still filling, one-artist
+  pool still filling, blank keys never counting, variety line
+  exact text including split collabs, and a CLI flowPreview run
+  printing the line). Three older pinned-output tests updated
+  for the new variety line; no pinned order changed. Mutation
+  check: repeat step 0 fails 3 of the 7 new tests.
+- Known limits: in a dense pool the soft cost acts like a cap at
+  three per artist/album, because a fresh alternative is almost
+  always within 5 energy; a beloved artist gets three Flow songs
+  unless his songs fit the arc clearly better than the rest.
+  Same-artist same-album repeats pay both costs, so one album by
+  one artist is held tighter than either alone. No bridge or
+  run.sh change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh flowPreview` and read the
+  variety line under the chart.
+
 ## 2026-12-17 — EXPERIMENTAL: Rediscover caps songs per album too (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

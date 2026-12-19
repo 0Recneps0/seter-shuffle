@@ -19,6 +19,32 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-18: Flow charges repeats so one artist
+cannot fill the set (not stable, not installed anywhere, on top
+of exp-2026-12-17.1). Artist/album spacing only kept repeats
+apart: a dominant artist whose songs fit the arc could still take
+17 of a 50-song Flow set, a few slots apart, and one soundtrack
+album could do the same through different artists. The walk now
+charges escalating extra for a fourth and later pick by the same
+artist or from the same album (+5, +10, ...; three free picks
+matches the Rediscover per-artist cap's default, blank tags never
+count). Soft, not a cap: a repeat that fits the arc clearly
+better than every fresh alternative still lands, and a one-artist
+pool fills exactly as before. `flow` and `flowPreview` also print
+a variety line (distinct artists, max by one artist, max from one
+album) under the chart. On a synthetic pool (100 arc-fitting songs
+by one artist plus 300 by distinct artists, 50 picked, 30 seeds)
+the dominant artist fell from 17.0 picks to 3.0, distinct artists
+rose 34.0 to 48.0, and arc RMS barely moved (0.57 to 0.59); the
+soundtrack-album version fell 17.0 to 3.0 the same way. Mac test
+if he wants it: `./run.sh flowPreview` and read the variety line
+under the chart. Tests: 994 pass here (987 baseline + 7 new in
+tests/test_flow_repeat_cost.py; 3 older pinned-output tests
+updated for the variety line, no pinned order changed). A
+mutation check (repeat step 0) fails 3 of the 7. Only flow.py,
+cli.py, tests, and the docs changed; no bridge or run.sh file,
+so no new untested-on-Mac bridge code.
+
 EXPERIMENTAL 2026-12-17: Rediscover caps songs per album too
 (not stable, not installed anywhere, on top of exp-2026-12-16.1).
 Rediscover capped songs per artist, but one soundtrack or
