@@ -189,7 +189,6 @@ An explicit rng makes the pool draw replayable in tests.
 
 from __future__ import annotations
 
-import math
 import random
 import statistics
 import sys
@@ -198,6 +197,12 @@ from datetime import datetime
 from typing import Callable, Mapping, Sequence
 
 from .artists import album_key, artist_compare_key
+from .runtime import (
+    DURATION_COVERAGE_MIN as _DURATION_COVERAGE_MIN,
+)
+from .runtime import runtime_summary
+from .runtime import usable_duration as _usable_duration
+from .runtime import usable_durations as _usable_durations
 from .settings import Settings
 from .tracks import Track, dump_now
 
@@ -637,66 +642,20 @@ def flow_arc_chart(energies: Sequence[int], width: int = 40, height: int = 8) ->
 # only trusts durations when most of the pool carries one. Below
 # this coverage the missing durations could be exactly the long or
 # short songs that move the clock, so the old count-based arc wins.
-_DURATION_COVERAGE_MIN = 0.8
-
-
-def _usable_durations(
-    durations: Sequence[float | None] | None,
-) -> list[float]:
-    """The durations worth trusting: real, positive, finite numbers.
-
-    Booleans are not durations, and a NaN or infinity from a bad
-    dump must never reach the clock arithmetic.
-    """
-    if not durations:
-        return []
-    return [
-        usable
-        for d in durations
-        if (usable := _usable_duration(d)) is not None
-    ]
-
-
-def _usable_duration(duration: float | None) -> float | None:
-    if (
-        isinstance(duration, (int, float))
-        and not isinstance(duration, bool)
-        and math.isfinite(duration)
-        and duration > 0
-    ):
-        return float(duration)
-    return None
+# The coverage rule and the usable-duration filter live in
+# runtime.py, shared with the shuffle/Rediscover runtime lines
+# (2026-12-19 experimental), and are imported above under their
+# old private names.
 
 
 def flow_runtime_summary(tracks: Sequence[Track]) -> str | None:
     """One-line runtime of a Flow order, for previews only.
 
-    Sums the ordered songs' durations, estimating a song with no
-    usable duration at the median of the known ones, and says how
-    many durations were actually known so the estimate never poses
-    as exact. Returns None when fewer than 80% of the songs carry a
-    duration: a runtime guessed from a minority of the set would be
-    a made-up number. It changes nothing.
+    The shared runtime_summary (runtime.py) under the Flow label,
+    so Flow, shuffle, and Rediscover previews all estimate
+    listening time the same way. It changes nothing.
     """
-    if not tracks:
-        return None
-    known = _usable_durations([t.duration_seconds for t in tracks])
-    if len(known) < _DURATION_COVERAGE_MIN * len(tracks):
-        return None
-    median = statistics.median(known)
-    total_seconds = sum(known) + median * (len(tracks) - len(known))
-    minutes = int(round(total_seconds / 60.0))
-    if total_seconds < 60:
-        span = f"{int(round(total_seconds))}s"
-    elif minutes >= 60:
-        span = f"{minutes // 60}h {minutes % 60:02d}m"
-    else:
-        span = f"{max(1, minutes)}m"
-    noun = "song" if len(tracks) == 1 else "songs"
-    return (
-        f"Flow runtime: about {span} of music "
-        f"({len(tracks)} {noun}, durations known for {len(known)})."
-    )
+    return runtime_summary(tracks, "Flow")
 
 
 # Rough-transition threshold: the same energy jump the polish pass

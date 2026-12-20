@@ -314,6 +314,7 @@ def rediscover_summary(
     picks: Sequence[Track],
     now: datetime | None,
     featuring_is_same_artist: bool = True,
+    split_collabs: bool = False,
 ) -> str | None:
     """One-line summary of a Rediscover pick list.
 
@@ -331,7 +332,11 @@ def rediscover_summary(
     rather than guessed. Picks with no artist string do not count
     toward the per-artist max, and when no pick names an artist at
     all the max clause is left out too. Blank album tags likewise
-    never count toward the per-album max.
+    never count toward the per-album max. Artist keys use the same
+    featuring and split_collabs rules the caps and spacing used
+    (the summary used to ignore split_collabs, so with it on the
+    max-per-artist count could read lower than the cap the picks
+    were actually held to).
     """
     if not picks:
         return None
@@ -352,7 +357,9 @@ def rediscover_summary(
             parts.append(f"forgotten {min(forgotten)}..{max(forgotten)} days")
     per_artist: dict[str, int] = {}
     for track in picks:
-        key = artist_compare_key(track.artist, featuring_is_same_artist)
+        key = artist_compare_key(
+            track.artist, featuring_is_same_artist, split_collabs
+        )
         if key != "":
             per_artist[key] = per_artist.get(key, 0) + 1
     if per_artist:

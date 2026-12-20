@@ -19,6 +19,39 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-19: shuffle and Rediscover previews say how
+long the list plays (not stable, not installed anywhere, on top
+of exp-2026-12-18.1). Flow previews have printed a runtime line
+since 2026-12-11, but shuffle and Rediscover only said how many
+songs they picked, so a sized shuffle or a Rediscover list hid
+whether it fits a drive or a workout. Both now print the same
+line under their own label ("Shuffle runtime: about 1h 05m of
+music (20 songs, durations known for 19).") after their summary
+line, computed by one shared helper (seter_shuffle/runtime.py)
+that Flow now delegates to, so the three estimates cannot drift:
+a song with no usable duration counts at the median of the
+known ones, the line says how many durations were known, and
+below 80% coverage no line prints rather than guessing. Fixed
+alongside: the shuffle and Rediscover summary lines ignored the
+split-collabs artist rule while the spacing and caps they
+describe honored it, so with split-collabs on the shuffle
+summary reported clashes the spacing pass had separated and
+split one artist across collab strings, and Rediscover's
+max-per-artist could read lower than the cap the picks were
+held to. Both summaries now count with the same keys the picks
+used. Print-only: no order, pick, or file changes, and --quiet
+still prints nothing. Mac test if he wants it:
+`./run.sh shuffle-preview` or `./run.sh rediscover-preview` and
+read the runtime line under the summary. Tests: 1004 pass here
+(994 baseline + 10 new in tests/test_preview_runtime.py,
+covering the three labels sharing one estimate, hour/second
+spans, the median estimate and known count, the 80% coverage
+gate, unusable durations, both split-collabs summaries, and
+CLI runs printing each line). A mutation check (coverage gate
+0) fails 7 of the 10. Only runtime.py (new), flow.py, cli.py,
+shuffle.py, rediscover.py, tests, and the docs changed; no
+bridge or run.sh file, so no new untested-on-Mac bridge code.
+
 EXPERIMENTAL 2026-12-18: Flow charges repeats so one artist
 cannot fill the set (not stable, not installed anywhere, on top
 of exp-2026-12-17.1). Artist/album spacing only kept repeats

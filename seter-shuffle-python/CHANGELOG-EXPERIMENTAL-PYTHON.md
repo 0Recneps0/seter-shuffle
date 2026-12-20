@@ -7,6 +7,58 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-19 — EXPERIMENTAL: shuffle and Rediscover previews print a runtime line (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-18.1 (Flow repeat cost).
+
+What changed, nothing else:
+- Flow previews have printed "Flow runtime: about Xh YYm of
+  music" since 2026-12-11, but shuffle and Rediscover previews
+  only said how many songs they picked, so a sized shuffle
+  (`--size 20`) or a Rediscover list hid how long it plays.
+  Both now print the same line under their own label after
+  their summary line. The estimate lives in one shared helper
+  (`runtime_summary` in the new seter_shuffle/runtime.py) that
+  `flow_runtime_summary` now delegates to, so the three
+  commands cannot drift: a song with no usable duration counts
+  at the median of the known ones, the line says how many
+  durations were actually known, and below 80% coverage (the
+  same gate Flow's time-aware arc trusts durations at) no line
+  prints rather than guessing from a minority of the set.
+  Flow's line is byte-identical to before.
+- Bug fix paired with it: `shuffle_summary` and
+  `rediscover_summary` ignored `split_collabs` while the
+  spacing and caps they describe honored it. With split-collabs
+  on, the shuffle summary reported same-artist clashes the
+  spacing pass had already separated and counted one artist
+  once per collab string in the distinct/max counts, and
+  Rediscover's max-per-artist could read lower than the cap
+  the picks were held to. Both summaries now take
+  `split_collabs` and the CLI passes the setting through, the
+  same way `flow_variety_summary` already did.
+- Print-only: no order, pick, cap, spacing, or file changes;
+  `--quiet` still prints nothing. No new setting.
+- Tests: 1004 pass (994 + 10 new in
+  tests/test_preview_runtime.py: the three labels sharing one
+  estimate including Flow's exact old line, hour and second
+  spans, median estimate with the known count, the 80%
+  coverage gate at and below the line, unusable durations
+  (NaN, infinity, zero, negative, boolean), both split-collabs
+  summaries against their off behaviour, and CLI shuffle /
+  rediscover preview runs printing the line after the summary
+  plus no line when the dump carries no durations). No older
+  pinned output changed (the fixture dump has no durations).
+  Mutation check: coverage gate 0 fails 7 of the 10 new tests.
+- Known limits: the runtime is an estimate whenever any
+  duration is missing, and it says so via the known count;
+  a list under 80% duration coverage gets no line at all.
+  No bridge or run.sh change, so no new untested-on-Mac bridge
+  code. Mac spot check if he wants it:
+  `./run.sh shuffle-preview` (or `rediscover-preview`) and read
+  the runtime line under the summary.
+
 ## 2026-12-18 — EXPERIMENTAL: Flow charges repeats so one artist cannot fill the set (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

@@ -297,6 +297,7 @@ def shuffle_summary(
     tracks: Sequence,
     spacing: int,
     featuring_is_same_artist: bool = True,
+    split_collabs: bool = False,
 ) -> str | None:
     """One-line summary of a shuffle order, for previews only.
 
@@ -312,12 +313,19 @@ def shuffle_summary(
     count toward the per-artist max, and when no track names an artist
     at all the max clause is left out too; tracks with no album string
     never count as an album clash. Artist keys come from
-    artist_compare_key, so the case, whitespace, and NFKC fixes
-    apply here as well, and album keys from album_key likewise.
+    artist_compare_key with the same featuring and split_collabs
+    rules shuffle_tracks spaced by (the summary used to ignore
+    split_collabs, so with it on it reported clashes the spacing
+    pass had already separated, and split one artist's songs
+    across collab strings in the distinct and max counts), and
+    album keys from album_key likewise.
     """
     if not tracks:
         return None
-    keys = [artist_compare_key(t.artist, featuring_is_same_artist) for t in tracks]
+    keys = [
+        artist_compare_key(t.artist, featuring_is_same_artist, split_collabs)
+        for t in tracks
+    ]
     albums = [album_key(t.album) for t in tracks]
     n = len(tracks)
     identity = list(range(n))

@@ -109,6 +109,7 @@ from .rediscover import (
     record_rediscover_history,
     rediscover_summary,
 )
+from .runtime import runtime_summary
 from .settings import Settings
 from .shuffle import shuffle_summary, shuffle_tracks
 from .song_overviews import OverviewStore, fetch_missing_overviews
@@ -777,10 +778,16 @@ def _run(args: argparse.Namespace) -> int:
             print(line)
         if command in ("shuffle", "shuffle-preview", "shufflePreview"):
             summary = shuffle_summary(
-                ordered, settings.artist_spacing, settings.featuring_is_same_artist
+                ordered,
+                settings.artist_spacing,
+                settings.featuring_is_same_artist,
+                settings.split_collabs,
             )
             if summary is not None:
                 print(summary)
+            runtime = runtime_summary(ordered, "Shuffle")
+            if runtime is not None:
+                print(runtime)
         if command in ("flow", "flowPreview", "flow-preview") and energies:
             summary = flow_arc_summary(energies)
             if summary is not None:
@@ -801,10 +808,16 @@ def _run(args: argparse.Namespace) -> int:
                 print(row)
         if command in ("rediscover", "rediscover-preview"):
             summary = rediscover_summary(
-                ordered, now, settings.featuring_is_same_artist
+                ordered,
+                now,
+                settings.featuring_is_same_artist,
+                settings.split_collabs,
             )
             if summary is not None:
                 print(summary)
+            runtime = runtime_summary(ordered, "Rediscover")
+            if runtime is not None:
+                print(runtime)
     return 0
 
 
