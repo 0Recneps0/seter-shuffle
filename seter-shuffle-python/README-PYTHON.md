@@ -19,6 +19,42 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-20: Flow stops locking into one genre
+(not stable, not installed anywhere, on top of exp-2026-12-19.1).
+The genre term charged 0 for staying in the previous pick's
+genre group and 3/8 for switching, so once Flow landed in a
+group it never left while that group had arc-fitting songs:
+measured here, a pool half hip-hop and half rock came back 50
+of 50 one genre on every seed, and a four-genre pool averaged a
+30-song single-genre run. The walk now charges escalating
+extra for extending a same-group run past four in a row (+6
+for the fifth, +12 for the sixth, capped), plus a share cost
+for a group already picked ahead of its share of the pool, so
+breaking a streak in a lopsided library does not hand half the
+set to a minority genre (a 90/10 pool keeps about 84% majority
+genre, runs around 7, where a streak cap alone gave 58% and no
+cap gave 100% in a run of 50; a balanced pool lands near half
+and half in runs of about 5, and a four-genre pool uses all
+four). Group 7 (anything else, blank genre tags included)
+never counts, and a one-genre pool ranks exactly as before.
+The polish pass charges the same streak term (its span rescore
+now reaches far enough to see the charges a merged run creates
+after the moved span), and it runs a second swap+reverse path
+keeping the better result, because the streak term exposed
+pools where relocating early landed in a worse local optimum
+than swap+reverse alone. The variety line now ends with the
+longest known-genre run. Mac test if he wants it:
+`./run.sh flowPreview` and read the longest genre run in the
+variety line. Tests: 1012 pass here (1004 baseline + 8 new in
+tests/test_flow_genre_streak.py, covering the streak and share
+ladders, balanced/lopsided/four-genre pools, one-genre and
+unknown pools ranking alike, the variety clause, and a CLI
+preview run). Mutation checks: streak and share steps at 0
+bring back 50 of 50 one genre; share step at 0 alone drops the
+90/10 majority to about 30 of 50. Only flow.py, the new test,
+and the docs changed; no bridge or run.sh file, so no new
+untested-on-Mac bridge code.
+
 EXPERIMENTAL 2026-12-19: shuffle and Rediscover previews say how
 long the list plays (not stable, not installed anywhere, on top
 of exp-2026-12-18.1). Flow previews have printed a runtime line

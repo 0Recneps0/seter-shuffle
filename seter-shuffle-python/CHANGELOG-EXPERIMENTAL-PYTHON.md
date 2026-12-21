@@ -7,6 +7,90 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-20 — EXPERIMENTAL: Flow charges genre streaks and share so it cannot lock into one genre (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-19.1 (shuffle/Rediscover runtime lines).
+
+What changed, nothing else:
+- The genre term charged 0 for staying in the previous pick's
+  genre group and 3 (related) / 8 (unrelated) for switching, so
+  once the Flow walk landed in a group it never left while that
+  group had arc-fitting songs. Measured here before the change
+  (400-song pools, energies alike, 50 picked, 30 seeds): half
+  hip-hop / half rock came back 50 of 50 one genre every seed,
+  related groups 96% one genre, and a four-genre pool averaged
+  a 30-song single-genre run. Genre continuity is a vibe term,
+  not a lock-in.
+- The walk now charges escalating extra for extending a
+  same-group run past four in a row (`_genre_streak_cost` in
+  seter_shuffle/flow.py: +6 for the fifth, +12 for the sixth,
+  capped at a run of 12), plus a share cost
+  (`_genre_share_cost`: 3 per pick a group is ahead of its
+  share of the known-genre pool), so breaking a streak in a
+  lopsided library does not hand half the set to a minority
+  genre. Group 7 (anything else, blank genre tags included)
+  never counts on either side, because two untagged or
+  obscure-genre songs are not known to share a genre. No new
+  setting. Soft, not a cap: a run that fits the arc clearly
+  better than every switch still extends, and a one-genre pool
+  ranks exactly as before (every candidate pays alike; the
+  share excess of the only group is always 0).
+- The polish pass charges the same streak term per position,
+  so reordering cannot trade the walk's genre blocks back into
+  one long run to save genre transitions, and its span rescore
+  now reaches `_GENRE_STREAK_MAX_RUN + 1` past the moved span:
+  without that reach, merging two genre blocks by moving the
+  song between them looked free, because the extra streak
+  charges landed after the rescored span (measured: 90/10 pool
+  runs of 20+ and arc RMS 3.45 before the reach fix, runs
+  around 7 and RMS 1.05 after). The share cost stays walk-only,
+  like the repeat cost, because polish cannot change genre
+  counts.
+- Bug fix paired with it: the polish now also runs the
+  swap+reverse path (no relocations) and keeps the lower full
+  cost, re-polishing that winner with every move kind. Greedy
+  paths are not interchangeable, and the streak term exposed
+  pools where relocating early landed in a worse local optimum
+  than swap+reverse alone (about 1 cost on a 566 pool, caught
+  by the relocate polish tests), breaking the never-worse
+  guarantee those tests assert. Both paths only accept strict
+  improvements, so the kept result costs no more than either.
+- The variety line now ends with the longest known-genre run
+  (`flow_variety_summary`), left out when no pick has a known
+  genre group, so `flowPreview` shows the block size directly.
+- Measured here after the change (same synthetic pools, 30
+  seeds): balanced two-genre 50/50 with runs of 5 and arc RMS
+  0.65; four genres all present, max share 28%, runs of 5, RMS
+  0.92; 90/10 pool 84% majority, runs around 7, RMS 1.05,
+  against 58% majority for a streak cap alone and 100% with no
+  cap. Synthetic pools, not his library.
+- Tests: 1012 pass (1004 + 8 new in
+  tests/test_flow_genre_streak.py: the streak ladder and cap,
+  the share ladder, balanced/lopsided/four-genre pools over
+  seeds, one-genre and unknown pools ranking identically, the
+  variety clause present and omitted, and a CLI flowPreview
+  run printing it). No older pinned orders changed; the two
+  relocate-polish cost comparisons that first failed are the
+  keep-the-better-path fix above, not test edits. Mutation
+  checks: streak and share steps at 0 bring back 50 of 50 one
+  genre; share step at 0 alone drops the 90/10 majority to
+  about 30 of 50.
+- Known limits: genre groups are coarse (hip-hop/R&B one
+  group, pop/dance/electronic one group), so blocks are group
+  blocks, not exact-genre blocks, and group 7 songs can still
+  run long because their genre is unknown. In a lopsided
+  library the majority genre still gives up roughly a sixth
+  of the set to minority genres; that is the streak cap
+  working, and the preview's longest-genre-run clause shows
+  it. Polish runs two paths, roughly doubling polish time; the
+  default 50-song set still polishes in well under a second
+  here, a 200-song set took about 3s. No bridge or run.sh
+  change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh flowPreview` and read the
+  longest genre run in the variety line.
+
 ## 2026-12-19 — EXPERIMENTAL: shuffle and Rediscover previews print a runtime line (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

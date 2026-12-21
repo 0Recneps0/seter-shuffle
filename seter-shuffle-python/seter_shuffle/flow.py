@@ -127,6 +127,32 @@ Songs that DO have BPM score exactly as in the AppleScript build.
   every candidate pays alike. The preview prints a variety line
   (distinct artists, max by one artist, max from one album) so
   the balance is visible without counting the list by hand.
+- GENRE STREAK COST (2026-12-20 experimental): the genre term
+  charges 0 for staying in the previous pick's group and 3/8 for
+  switching, so once the walk lands in a group it never leaves
+  while that group has arc-fitting songs: measured here, a pool
+  half hip-hop and half rock (energies alike) came back 50 of 50
+  one genre on every seed, and a four-genre pool still averaged a
+  30-song single-genre run. Genre continuity is a vibe term, not
+  a lock-in. The walk now charges escalating extra for extending
+  a same-group run past four in a row (+6 for the fifth, +12 for
+  the sixth, capped; see _genre_streak_cost), plus a share cost
+  for a group already picked ahead of its share of the pool
+  (see _genre_share_cost), so breaking a streak in a lopsided
+  library does not hand half the set to a minority genre: a
+  90/10 pool keeps about 84% majority genre with runs around 7,
+  where a streak cap alone gave 58% and no cap gave 100% in a
+  run of 50. The polish pass charges the same streak term per
+  position (and its span rescore reaches far enough to see the
+  charges a merged run creates after the moved span), so it
+  cannot trade the blocks back into one long run to save genre
+  transitions. Soft, not a cap: a run that fits the arc clearly
+  better than every switch still extends, a one-genre pool
+  ranks exactly as before (every candidate pays alike), and
+  group 7 (anything else, including blank genre tags) never
+  counts, because two untagged or obscure-genre songs are not
+  known to share a genre. The variety line now ends with the
+  longest known-genre run.
 - VIBE SCORE, NOT A TEMPO (2026-10-29 flow fix): the fallback energy
   is renamed in spirit, not in code: it is a vibe/arc score built
   only from fields already in the library dump. It never claims to
@@ -732,17 +758,22 @@ def flow_variety_summary(
     the set: spacing keeps repeats apart, so a dominant artist is
     spread through the list and easy to miss in the first
     `preview_show` songs. This line covers the whole ordered
-    list: distinct artists, the most songs by one artist, and the
-    most from one album, counted with the same artist/album keys
-    the walk spaces and charges repeats by. Blank artist/album
-    tags never count; a clause with nothing to count is left out,
-    and an order with neither named returns None rather than a
-    line of zeroes. It changes nothing.
+    list: distinct artists, the most songs by one artist, the
+    most from one album, and the longest run of one known genre
+    group in a row, counted with the same artist/album/genre keys
+    the walk spaces and charges repeats and streaks by. Blank
+    artist/album tags never count, and neither does genre group
+    7 (anything else, blank tags included); a clause with nothing
+    to count is left out, and an order with nothing named returns
+    None rather than a line of zeroes. It changes nothing.
     """
     if not tracks:
         return None
     per_artist: dict[str, int] = {}
     per_album: dict[str, int] = {}
+    longest_genre_run = 0
+    genre_run = 0
+    prev_genre_group: int | None = None
     for track in tracks:
         key = artist_compare_key(
             track.artist, featuring_is_same_artist, split_collabs
@@ -752,6 +783,16 @@ def flow_variety_summary(
         album = album_key(track.album)
         if album != "":
             per_album[album] = per_album.get(album, 0) + 1
+        group = genre_group(track.genre)
+        if group == _UNKNOWN_GENRE_GROUP:
+            genre_run = 0
+            prev_genre_group = None
+        elif group == prev_genre_group:
+            genre_run += 1
+        else:
+            genre_run = 1
+            prev_genre_group = group
+        longest_genre_run = max(longest_genre_run, genre_run)
     parts = []
     if per_artist:
         noun = "artist" if len(per_artist) == 1 else "artists"
@@ -759,6 +800,8 @@ def flow_variety_summary(
         parts.append(f"max {max(per_artist.values())} by one artist")
     if per_album:
         parts.append(f"max {max(per_album.values())} from one album")
+    if longest_genre_run:
+        parts.append(f"longest genre run {longest_genre_run}")
     if not parts:
         return None
     return "Flow variety: " + ", ".join(parts) + "."
@@ -1039,6 +1082,64 @@ def _repeat_cost(already_picked: int) -> int:
     return (already_picked - _REPEAT_FREE_PICKS + 1) * _REPEAT_STEP
 
 
+# Genre streak cost (see the GENRE STREAK docstring above). The
+# first _GENRE_STREAK_FREE picks of one genre group in a row are
+# free; extending the run costs _GENRE_STREAK_STEP more each time
+# (+6 for the fifth, +12 for the sixth, ...), so the fifth song
+# already costs about a genre switch (3 related, 8 unrelated) and
+# the sixth clearly more, while a run whose songs fit the arc
+# clearly better than every switch can still extend. The charge
+# caps at _GENRE_STREAK_MAX_RUN so a very long run (a one-genre
+# pool, where every candidate pays alike and the ranking must not
+# change) cannot grow into spacing/stranded territory. Group 7
+# never counts: it is the anything-else bucket, blank tags
+# included, so its songs are not known to share a genre.
+_GENRE_STREAK_FREE = 4
+_GENRE_STREAK_STEP = 6
+_GENRE_STREAK_MAX_RUN = _GENRE_STREAK_FREE + 8
+_UNKNOWN_GENRE_GROUP = 7
+
+
+def _genre_streak_cost(run_before: int) -> int:
+    """Cost of extending a same-genre run of `run_before` picks by one.
+
+    The walk charges this for a candidate in the previous pick's
+    group; the polish pass charges the same value at each position
+    whose immediately preceding run is `run_before` long, so the
+    two agree on what a run of any length costs in total.
+    """
+    if run_before < _GENRE_STREAK_FREE:
+        return 0
+    capped = min(run_before, _GENRE_STREAK_MAX_RUN)
+    return (capped - _GENRE_STREAK_FREE + 1) * _GENRE_STREAK_STEP
+
+
+# Genre share cost (same build): a streak cap alone equalises
+# block sizes, so a library that is 90% one genre would still
+# come back near half minority genre, because once the walk
+# switches, staying in the minority group is free for a whole
+# block. The walk therefore also charges a candidate whose
+# genre group is already picked ahead of its share of the pool:
+# excess picks over share x known-genre picks, times the step.
+# In a balanced pool a run's excess grows half a pick per song
+# and the cost passes a genre switch around the fifth song; in a
+# 90/10 pool the majority genre's excess grows a tenth of a pick
+# per song (the streak cap is what eventually breaks its run)
+# and the minority genre is charged back after a song or two, so
+# the set roughly keeps the pool's proportions. Walk-only, like
+# the repeat cost: polish reorders the picked set and cannot
+# change genre counts. Group 7 never counts, on either side.
+_GENRE_SHARE_STEP = 3.0
+
+
+def _genre_share_cost(
+    picked_count: int, known_picked: int, pool_share: float
+) -> float:
+    """Walk cost for one more pick from a genre ahead of its pool share."""
+    excess = (picked_count + 1) - pool_share * (known_picked + 1)
+    return _GENRE_SHARE_STEP * excess if excess > 0 else 0.0
+
+
 # Polish pass (2026-12-12): the greedy walk picks each slot without
 # knowing what the next slots will need, so a finished order can
 # hold a swap that is plainly better: two nearby songs traded places
@@ -1130,10 +1231,16 @@ def _flow_order_cost(
     """Total cost of a finished Flow order, for the polish pass.
 
     Mirrors the walk's per-slot terms (arc miss, directional,
-    genre, year, flat repeat, mood, artist/album spacing) and adds
-    the neighbour energy-jump term described above. The stranded
-    term is walk-only: it steers a pick before the rest of the
-    order exists, and the arc miss already scores the result.
+    genre, genre streak, year, flat repeat, mood, artist/album
+    spacing) and adds the neighbour energy-jump term described
+    above. The stranded term is walk-only: it steers a pick
+    before the rest of the order exists, and the arc miss already
+    scores the result. The repeat-artist/album cost is likewise
+    walk-only: polish only reorders the picked set, so the repeat
+    counts cannot change. The genre streak term is not walk-only,
+    because reordering is exactly how a run grows: without it the
+    polish would trade the walk's genre blocks back into one long
+    run to save genre-transition cost.
     """
     if hi is None:
         hi = len(order) - 1
@@ -1171,6 +1278,23 @@ def _flow_order_cost(
         prev = order[position - 1]
         if groups[i] != groups[prev]:
             total_cost += 3 if genres_related(groups[i], groups[prev]) else 8
+        elif groups[i] != _UNKNOWN_GENRE_GROUP:
+            # Genre streak, same charge the walk paid to extend
+            # this run: count the same-group run immediately
+            # before this position (bounded by the cap, so a span
+            # rescore never scans the whole order; positions
+            # before `lo` are read but not charged here, exactly
+            # like the spacing window above).
+            run_before = 0
+            back = position - 1
+            while (
+                back >= 0
+                and run_before < _GENRE_STREAK_MAX_RUN
+                and groups[order[back]] == groups[i]
+            ):
+                run_before += 1
+                back -= 1
+            total_cost += _genre_streak_cost(run_before)
         if years[prev] is not None and years[i] is not None:
             decade_diff = abs(
                 (years[prev] // 10) * 10 - (years[i] // 10) * 10
@@ -1300,7 +1424,18 @@ def _polish_flow_order(
         ):
             return False
         lo = max(0, first - 1)
-        hi = min(total - 1, max(last + 1, last + spacing))
+        # The span must reach past the spacing window and past
+        # where a genre run the move merges or breaks stops
+        # changing streak charges: a position further than
+        # _GENRE_STREAK_MAX_RUN past the span has a capped
+        # run_before either way, so its streak charge cannot
+        # differ. Without the streak reach, merging two genre
+        # blocks by moving the song between them looked free:
+        # the extra streak charges landed after the span.
+        hi = min(
+            total - 1,
+            max(last + 1, last + spacing, last + _GENRE_STREAK_MAX_RUN + 1),
+        )
         if range_cost(candidate, lo, hi) >= \
                 range_cost(order, lo, hi) - 1e-9:
             return False
@@ -1380,13 +1515,56 @@ def _polish_flow_order(
             moved = True
         return moved
 
-    for _ in range(_POLISH_MAX_PASSES):
-        moved = converge(swap_pass)
-        moved = converge(relocate_pass) or moved
-        moved = converge(reverse_pass) or moved
-        if not moved:
-            break
-    return order
+    def run_phases(start: list[int], use_relocate: bool) -> list[int]:
+        nonlocal order
+        order = list(start)
+        if clock.active:
+            running = 0.0
+            for pos, pool_index in enumerate(order):
+                prefix[pos] = running
+                running += clock.capped_duration(pool_index)
+        for _ in range(_POLISH_MAX_PASSES):
+            moved = converge(swap_pass)
+            if use_relocate:
+                moved = converge(relocate_pass) or moved
+            moved = converge(reverse_pass) or moved
+            if not moved:
+                break
+        return order
+
+    def full_cost(candidate: list[int]) -> float:
+        if clock.active:
+            targets = clock.fraction_targets(
+                candidate, arc_lo, arc_hi, shape
+            )
+        else:
+            targets = fixed_targets
+        return _flow_order_cost(
+            candidate, energies, groups, years, artist_keys,
+            album_keys, spacing, targets, moods, mood_weight,
+        )
+
+    # Two greedy paths, keep the better (2026-12-20): phases
+    # guarantee the full path never costs more than swap-only,
+    # but greedy paths are not interchangeable, and the genre
+    # streak term exposed pools where relocating early landed in
+    # a worse local optimum than swap+reverse alone (by ~1 cost
+    # on a ~566 pool). Running the swap+reverse path as well and
+    # keeping the lower full cost restores the never-worse
+    # guarantee against that path too, at roughly double the
+    # polish time (the default 50-song set polishes in well
+    # under a second either way here).
+    start = list(order)
+    polished = run_phases(start, use_relocate=True)
+    alternate = run_phases(start, use_relocate=False)
+    if full_cost(alternate) < full_cost(polished) - 1e-9:
+        # The alternate never tried relocations, so it may not
+        # be a local optimum under them; polish it with every
+        # move kind before returning. Every move strictly
+        # lowers the cost, so the result still costs no more
+        # than either path.
+        return run_phases(alternate, use_relocate=True)
+    return polished
 
 
 def flow_order(
@@ -1434,6 +1612,15 @@ def flow_order(
     costs escalating extra (+5, +10, ...; see _repeat_cost), so one
     name cannot fill the set a few slots apart unless it keeps
     fitting the arc clearly better than every fresh alternative.
+    Extending a same-genre-group run past four in a row likewise
+    costs escalating extra (+6, +12, ..., capped; group 7, the
+    anything-else bucket, never counts), and a group picked ahead
+    of its share of the pool costs extra per excess pick, so the
+    walk cannot lock into the first genre group it lands in for
+    the whole set and a lopsided pool keeps roughly its
+    proportions; the polish pass charges the same streak term
+    so reordering cannot trade the blocks back into one long
+    run.
     When
     `durations` covers at least 80% of the pool with usable values
     (and the set has at least 3 songs), the arc advances by elapsed
@@ -1462,7 +1649,18 @@ def flow_order(
     recent_albums: list[str] = []
     picked_artists: dict[str, int] = {}
     picked_albums: dict[str, int] = {}
+    # Genre share cost state: each known group's share of the
+    # known-genre pool, and how many known-genre picks each group
+    # has taken so far (see _genre_share_cost).
+    pool_genre_counts: dict[int, int] = {}
+    for group in groups:
+        if group != _UNKNOWN_GENRE_GROUP:
+            pool_genre_counts[group] = pool_genre_counts.get(group, 0) + 1
+    known_pool = sum(pool_genre_counts.values())
+    picked_genres: dict[int, int] = {}
+    known_picked = 0
     prev_group: int | None = None
+    prev_group_run = 0
     prev_year: int | None = None
     prev_energy: int | None = None
     prev_mood: str | None = None
@@ -1528,7 +1726,15 @@ def flow_order(
                 cost += _DIRECTION_PENALTY
             if prev_group is not None:
                 if groups[i] == prev_group:
-                    pass
+                    # Genre streak: staying is free for a short
+                    # block, then costs escalating extra (see
+                    # _genre_streak_cost), so the walk cannot lock
+                    # into the first group it lands in while other
+                    # groups have arc-fitting songs. Group 7
+                    # (anything else, blank tags included) never
+                    # counts as a run.
+                    if groups[i] != _UNKNOWN_GENRE_GROUP:
+                        cost += _genre_streak_cost(prev_group_run)
                 elif genres_related(groups[i], prev_group):
                     cost += 3
                 else:
@@ -1576,6 +1782,16 @@ def flow_order(
                 cost += _repeat_cost(picked_artists.get(key, 0))
             if album != "":
                 cost += _repeat_cost(picked_albums.get(album, 0))
+            # Genre share: a group picked ahead of its share of
+            # the pool costs extra (see _genre_share_cost), so
+            # breaking a majority-genre streak does not hand half
+            # the set to a minority genre. Group 7 never counts.
+            if groups[i] != _UNKNOWN_GENRE_GROUP and known_pool:
+                cost += _genre_share_cost(
+                    picked_genres.get(groups[i], 0),
+                    known_picked,
+                    pool_genre_counts[groups[i]] / known_pool,
+                )
             # Tie-break: different genre from the previous pick (0)
             # beats the same genre (1); no previous pick means all
             # candidates tie on this axis.
@@ -1594,6 +1810,10 @@ def flow_order(
         order.append(best_idx)
         if clock.active:
             clock.advance(best_idx)
+        if groups[best_idx] == prev_group:
+            prev_group_run += 1
+        else:
+            prev_group_run = 1
         prev_group = groups[best_idx]
         prev_year = years[best_idx]
         prev_energy = energies[best_idx]
@@ -1612,6 +1832,11 @@ def flow_order(
             picked_artists[key] = picked_artists.get(key, 0) + 1
         if album != "":
             picked_albums[album] = picked_albums.get(album, 0) + 1
+        if groups[best_idx] != _UNKNOWN_GENRE_GROUP:
+            picked_genres[groups[best_idx]] = (
+                picked_genres.get(groups[best_idx], 0) + 1
+            )
+            known_picked += 1
     return _polish_flow_order(
         order, energies, groups, years, artist_keys, album_keys,
         spacing, arc_lo, arc_hi, shape, moods, mood_weight, clock,
