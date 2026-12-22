@@ -7,6 +7,61 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-21 — EXPERIMENTAL: Rediscover picks explain themselves (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-20.1 (Flow genre streak + share cost).
+
+What changed, nothing else:
+- A Rediscover preview printed each pick as bare
+  "artist - title", so a surprising pick could not be checked
+  against the scoring: never played, favorited, forgotten for
+  years, or dragged down by skips and picked anyway all looked
+  the same. Each printed pick now carries its reason
+  (`rediscover_reason` in seter_shuffle/rediscover.py), in
+  `rediscover-preview` and in the plain `rediscover` command's
+  log alike, the same way the pick summary already printed for
+  both: the forgotten gap from the same base date the weight
+  multiplier used, plays with the 10-play cap named when it
+  binds, favorited, only the rating tiers that move the weight
+  (80+ up, 1..40 down; a middle rating changes nothing and gets
+  no clause), and skips. The forgotten cap (5x stale_days) is
+  named when it binds, so "added 900d ago" does not read as nine
+  hundred days of extra weight.
+- Honesty detail: a played song whose dump has no play date
+  gets its forgotten multiplier from the date added
+  (`_base_date`), so its reason says "no play date, added Nd
+  ago" instead of dressing the add date up as a last-play gap.
+  A never-played song dates from when it was added, and a song
+  with no usable date says so.
+- Bug fix paired with it, same preview lines: a blank artist or
+  title printed as "1.  - ", a pick nobody could identify in
+  the log. It now falls back to "unknown artist" and
+  "(untitled, id ...)" with the persistent ID, the one handle a
+  blank-tagged song still has. A negative preview count also
+  sliced from the end and claimed more songs remained than
+  exist; it now clamps to showing none.
+- Print-only: no pick, order, cap, spacing, history, or file
+  changes; `--quiet` still prints nothing. No new setting.
+- Tests: 1023 pass (1012 + 11 new in
+  tests/test_rediscover_reason.py: each clause, both caps
+  including the forgotten cap following the stale_days setting,
+  the no-play-date wording, the blank-tag fallback, the
+  negative-count clamp, and a CLI rediscover-preview run
+  printing a reason per pick). No older pinned output changed.
+  Mutation check: dropping the annotations in cli.py fails the
+  CLI test.
+- Known limits: only the first `preview_show` picks print, so
+  only those carry a visible reason; the full-list summary line
+  still covers the rest in aggregate. The reason names the
+  weight's factors, not the draw: picks are weighted random, so
+  a lower-weight song can still land ahead of a higher one, and
+  the reason does not claim otherwise. No bridge or run.sh
+  change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh rediscover-preview` and read
+  the reason after each pick.
+
 ## 2026-12-20 — EXPERIMENTAL: Flow charges genre streaks and share so it cannot lock into one genre (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

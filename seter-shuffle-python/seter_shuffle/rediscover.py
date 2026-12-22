@@ -50,6 +50,15 @@ Rules (see the v2.6 header, reproduced here so this module stands alone):
   per album), so
   the capped preview list does not hide what the picks are made of;
   the summary describes picks already computed and changes nothing.
+  Each printed pick also carries its own reason (2026-12-21
+  experimental, `rediscover_reason`): the exact factors its weight
+  was built from (forgotten days or never-played/added days, plays
+  with the 10-play cap named, favorited, the rating tier that moves
+  the weight, skips), so a surprising pick can be checked against
+  the scoring instead of guessed at. A played song with no play
+  date says so and dates from when it was added, because that is
+  the date its forgotten multiplier actually used; calling that
+  "forgotten" would claim a last-play gap the dump does not know.
 
 Sampling is weighted random without replacement via cumulative weights
 and binary search, exactly as v2.6's samplePicks. An explicit rng makes
@@ -308,6 +317,63 @@ def pick_rediscover(
         [album_key(t.album) for t in picked],
     )
     return [picked[i] for i in order], len(candidates), target
+
+
+def rediscover_reason(
+    track: Track, now: datetime | None, settings: Settings | None = None
+) -> str:
+    """Why one pick scored the way it did, in the weight's own terms.
+
+    Mirrors `rediscover_weight` factor for factor, nothing else:
+    the forgotten gap from the same base date the multiplier used
+    (last play, or date added for a never-played song, or date
+    added for a played song whose dump has no play date, said out
+    loud rather than dressed up as a last-play gap), plays with
+    the 10-play cap named when it binds, favorited, only the
+    rating tiers that move the weight (80+ up, 1..40 down; a
+    middle rating changes nothing and gets no clause), and skips.
+    The forgotten cap (5x stale_days) is named when it binds, so
+    "added 900d ago" does not read as nine hundred days of extra
+    weight. Describes a pick already made; changes nothing.
+    """
+    stale_days = max(1, (settings or Settings()).stale_days)
+    plays = max(0, track.played_count)
+    parts: list[str] = []
+    base = _base_date(track)
+    if base is not None and now is not None:
+        exact_days = max(0.0, (now - base).total_seconds() / 86400.0)
+        days = int(exact_days)
+        capped = " [forgotten weight capped]" if exact_days >= 5 * stale_days else ""
+        if plays == 0:
+            parts.append("never played")
+            parts.append(f"added {days}d ago{capped}")
+        elif track.played_date is None:
+            parts.append(f"no play date, added {days}d ago{capped}")
+        else:
+            parts.append(f"forgotten {days}d{capped}")
+    elif plays == 0:
+        parts.append("never played")
+        parts.append("no add date")
+    else:
+        parts.append("no play or add date")
+    if plays == 1:
+        parts.append("1 play")
+    elif plays > 10:
+        parts.append(f"{plays} plays [capped at 10]")
+    elif plays > 1:
+        parts.append(f"{plays} plays")
+    if track.favorited:
+        parts.append("favorited")
+    if track.rating >= 80:
+        parts.append("4-5 stars")
+    elif 1 <= track.rating <= 40:
+        parts.append("1-2 stars")
+    skips = max(0, track.skipped_count)
+    if skips == 1:
+        parts.append("1 skip")
+    elif skips > 1:
+        parts.append(f"{skips} skips")
+    return ", ".join(parts)
 
 
 def rediscover_summary(

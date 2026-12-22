@@ -10,9 +10,11 @@ Commands:
   shuffle              Fisher-Yates shuffle + artist spacing, plus a
                        full-list spacing summary
   rediscover           Rediscover picks (does NOT record history),
-                       plus a full-list pick summary
-  rediscover-preview   Same picks, printed, plus a full-list pick
-                       summary, no files written except --out
+                       each printed pick with the reason it scored
+                       as it did, plus a full-list pick summary
+  rediscover-preview   Same picks and reasons, printed, plus a
+                       full-list pick summary, no files written
+                       except --out
   flow                 Flow ordering (ordered IDs only; no Music write)
   flowPreview          Flow ordering printed with energy scores, plus a
                        full-list arc summary and runtime (the preview
@@ -107,6 +109,7 @@ from .rediscover import (
     load_rediscover_history,
     pick_rediscover,
     record_rediscover_history,
+    rediscover_reason,
     rediscover_summary,
 )
 from .runtime import runtime_summary
@@ -134,12 +137,33 @@ def _write_order_files(
 
 
 def _preview_lines(
-    tracks: list[Track], energies: list[int] | None, show: int
+    tracks: list[Track],
+    energies: list[int] | None,
+    show: int,
+    annotations: list[str] | None = None,
 ) -> list[str]:
+    # A negative show used to slice from the end and then claim
+    # more songs remained than exist; clamp it to showing none.
+    # A blank artist or title used to print as "1.  - ", a pick
+    # nobody could identify in the log; fall back to a label and,
+    # for a missing title, the persistent ID, which is the one
+    # handle a blank-tagged song still has.
+    show = max(0, show)
     lines: list[str] = []
     for i, track in enumerate(tracks[:show]):
-        energy = f" (energy {energies[i]})" if energies is not None else ""
-        lines.append(f"{i + 1}. {track.artist} - {track.name}{energy}")
+        notes: list[str] = []
+        if energies is not None:
+            notes.append(f"energy {energies[i]}")
+        if annotations is not None and annotations[i]:
+            notes.append(annotations[i])
+        note = f" ({'; '.join(notes)})" if notes else ""
+        artist = track.artist.strip() or "unknown artist"
+        name = track.name.strip() or (
+            f"(untitled, id {track.persistent_id})"
+            if track.persistent_id
+            else "(untitled)"
+        )
+        lines.append(f"{i + 1}. {artist} - {name}{note}")
     if len(tracks) > show:
         lines.append(f"... and {len(tracks) - show} more")
     return lines
@@ -656,6 +680,7 @@ def _run(args: argparse.Namespace) -> int:
     rng = _rng(args.seed)
     now = dump_now()
     command = args.command
+    annotations: list[str] | None = None
 
     if command == "dedupe":
         # Unique songs, first occurrence order: the dedupe order is
@@ -701,6 +726,13 @@ def _run(args: argparse.Namespace) -> int:
         ordered, candidates, target = pick_rediscover(
             tracks, now, settings, history, rng
         )
+        # Each printed pick says why it scored as it did (see
+        # rediscover_reason), in the preview and in the plain
+        # command's log alike, the same way the pick summary
+        # prints for both. Print-only: picks are already made.
+        annotations = [
+            rediscover_reason(track, now, settings) for track in ordered
+        ]
         energies = None
         eligible = candidates
         header = (
@@ -774,7 +806,9 @@ def _run(args: argparse.Namespace) -> int:
                         "same song stored as a different library track; "
                         "re-run with --match song to remove them."
                     )
-        for line in _preview_lines(ordered, energies, settings.preview_show):
+        for line in _preview_lines(
+            ordered, energies, settings.preview_show, annotations
+        ):
             print(line)
         if command in ("shuffle", "shuffle-preview", "shufflePreview"):
             summary = shuffle_summary(

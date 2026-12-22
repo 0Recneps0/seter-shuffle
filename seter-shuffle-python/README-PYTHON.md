@@ -19,6 +19,36 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-21: Rediscover picks explain themselves
+(not stable, not installed anywhere, on top of exp-2026-12-20.1).
+A Rediscover preview printed each pick as bare "artist - title",
+so a surprising pick could not be checked against the scoring.
+Each printed pick now carries the exact factors its weight was
+built from, in the preview and in the plain command's log alike:
+"1. Luna - Recent Hit (forgotten 62d, 50 plays [capped at 10],
+favorited, 4-5 stars)", "never played, added 92d ago", skips and
+the 1-2 star drag named when they apply, and the forgotten cap
+(5x the stale window) named when it binds so a years-old song
+does not read as years of extra weight. A middle rating moves no
+weight and gets no clause. A played song with no play date in the
+dump says "no play date, added Nd ago", because the add date is
+what its forgotten multiplier actually used; calling that
+"forgotten" would claim a last-play gap the dump does not know.
+Fixed alongside, in the same preview lines: a blank artist or
+title printed as "1.  - ", a pick nobody could identify in the
+log; it now reads "unknown artist" and "(untitled, id ...)", and
+a negative preview count clamps to showing none instead of
+slicing from the end and overclaiming the remainder. Print-only:
+no pick, order, cap, or file changes, and --quiet still prints
+nothing. Mac test if he wants it: `./run.sh rediscover-preview`
+and read the reason after each pick. Tests: 1023 pass here
+(1012 baseline + 11 new in tests/test_rediscover_reason.py,
+covering each clause, both caps, the no-play-date wording, the
+blank-tag fallback, and a CLI preview run). A mutation check
+(dropping the annotations) fails the CLI test. Only
+rediscover.py, cli.py, the new test, and the docs changed; no
+bridge or run.sh file, so no new untested-on-Mac bridge code.
+
 EXPERIMENTAL 2026-12-20: Flow stops locking into one genre
 (not stable, not installed anywhere, on top of exp-2026-12-19.1).
 The genre term charged 0 for staying in the previous pick's
