@@ -205,17 +205,18 @@ class CacheTests(unittest.TestCase):
         # reusing energy 0 forever. The track here has a real BPM, so
         # the version bump alone is what retires the tag. Same rule
         # for v3 (2026-12-04): overviews in the prompt retire v2 tags.
-        self.assertEqual(ai_tags_module.PROMPT_VERSION, 3)
+        # v4 (2026-12-22): measured feature panel retires v3 tags.
+        self.assertEqual(ai_tags_module.PROMPT_VERSION, 4)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "ai-tags.json"
             old = ai_tags_module.PROMPT_VERSION
             try:
-                ai_tags_module.PROMPT_VERSION = 2
+                ai_tags_module.PROMPT_VERSION = 3
                 c = TagCache(path)
                 t = tr("p1", genre="Rock", bpm=120.0)
                 c.put(t, AiTag(0, "calm"))
                 c.save()
-                ai_tags_module.PROMPT_VERSION = 3
+                ai_tags_module.PROMPT_VERSION = 4
                 self.assertIsNone(TagCache(path).get(t))
             finally:
                 ai_tags_module.PROMPT_VERSION = old

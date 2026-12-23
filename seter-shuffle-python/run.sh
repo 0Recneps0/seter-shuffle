@@ -75,6 +75,15 @@
 #                                   JSON / apply one validated
 #                                   change); they print only their
 #                                   result on stdout.
+#   ./run.sh fetch-features [limit]
+#                                   fetch measured song features
+#                                   (ReccoBeats via Spotify matches +
+#                                   Apple 30s preview analysis,
+#                                   key-free) into the AI state dir's
+#                                   song-features.json; confidence-
+#                                   fused, skips cached songs and
+#                                   failures, never touches a
+#                                   playlist; limit caps the fetch.
 #   ./run.sh fetch-overviews [limit]
 #                                   fetch song overviews (Wikipedia +
 #                                   MusicBrainz, key-free) for library
@@ -1235,9 +1244,9 @@ else
   CMD="${1:-}"
 fi
 case "$CMD" in
-  audit|data-quality|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
+  audit|data-quality|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
   *)
-    echo "usage: $0 {audit|data-quality|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|data-quality|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -1305,7 +1314,7 @@ acquire_lock() {
 # itself below: a dry run must skip the lock, and a refusal must
 # say DAILY SKIPPED, which the generic refusal cannot.
 case "$CMD" in
-  audit|data-quality|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
+  audit|data-quality|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
   *)
     if ! acquire_lock "run.sh $CMD"; then
       echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
@@ -3941,6 +3950,18 @@ case "$CMD" in
     log "data-quality (no Music changes)"
     step "data-quality" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" || exit 1
     log "data-quality done; nothing was applied"
+    ;;
+  fetch-features)
+    # Read-only for Music (writes only song-features.json in the
+    # AI state dir), so it takes no lock and needs no mapping.
+    # $2 is an optional fetch cap, same rule as fetch-overviews.
+    log "fetch-features (no Music changes)"
+    if [ -n "${2:-}" ]; then
+      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --limit "$2" || exit 1
+    else
+      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" || exit 1
+    fi
+    log "fetch-features done; nothing was applied"
     ;;
   fetch-overviews)
     # Read-only for Music (writes only song-overviews/*.txt in the

@@ -23,6 +23,12 @@ Commands:
                        (writes only schema files; changes nothing else).
                        Turn AI on for Flow with --ai, SETER_AI=1, or by
                        creating ~/Documents/SeTeRShuffle/ai-enabled.
+  fetch-features       Fetch measured song features (ReccoBeats via
+                       Spotify matches + Apple 30s preview analysis,
+                       key-free) into <ai dir>/song-features.json.
+                       Confidence-fused per song; skips cached songs
+                       and failures, never touches a playlist.
+                       --limit caps the fetch, --source picks a source.
   fetch-overviews      Fetch song overviews (Wikipedia + MusicBrainz,
                        key-free) for library songs with no cached
                        .txt, into <ai dir>/song-overviews/. Vibe-first
@@ -120,6 +126,12 @@ from .rediscover import (
 from .runtime import runtime_summary
 from .settings import Settings
 from .song_data import data_quality_report, format_data_quality
+from .song_features import (
+    FeatureStore,
+    fetch_previews,
+    fetch_reccobeats,
+    load_spotify_cache,
+)
 from .shuffle import shuffle_summary, shuffle_tracks
 from .song_overviews import OverviewStore, fetch_missing_overviews
 from .tracks import Track, dump_now, load_library, split_duplicates
@@ -450,6 +462,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=None,
                    help="fetch at most N songs this run (default: no cap)")
 
+    p = sub.add_parser(
+        "fetch-features",
+        help="fetch measured song features (ReccoBeats + Apple preview "
+        "analysis, key-free; writes only song-features.json)",
+    )
+    _add_common(p)
+    p.add_argument("--ai-dir", default=None,
+                   help="folder for song-features.json "
+                   "(default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
+    p.add_argument("--limit", type=int, default=None,
+                   help="fetch at most N songs per source this run")
+    p.add_argument("--source", choices=["both", "reccobeats", "preview"],
+                   default="both", help="which measured source to fetch")
+    p.add_argument("--spotify-cache", default=None,
+                   help="spotify-mirror track-cache.json for ReccoBeats "
+                   "matching (default: <ai dir>/spotify-track-cache.json "
+                   "when present)")
+    p.add_argument("--refresh", action="store_true",
+                   help="re-fetch songs that already have cached features")
+
     p = sub.add_parser("flow", help="Flow ordering (IDs only)")
     _add_common(p)
     _add_settings(p)
@@ -511,6 +543,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None, help="write report JSON here")
     p.add_argument("--examples", type=int, default=10,
                    help="before/after examples to show (default 10)")
+    p.add_argument("--ai-dir", default=None,
+                   help="folder holding song-features.json for feature "
+                   "coverage (default: ~/Documents/SeTeRShuffle)")
 
     p = sub.add_parser(
         "validate-order",
@@ -566,6 +601,57 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.command == "fetch-features":
+        tracks = load_library(args.library)
+        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+        store = FeatureStore(ai_dir / "song-features.json")
+        fetched_total = 0
+        if args.source in ("both", "reccobeats"):
+            cache_path = (
+                Path(args.spotify_cache) if args.spotify_cache
+                else ai_dir / "spotify-track-cache.json"
+            )
+            spotify_map = load_spotify_cache(cache_path)
+            if spotify_map:
+                stats = fetch_reccobeats(
+                    tracks, store, spotify_map,
+                    limit=args.limit, refresh=args.refresh,
+                )
+                fetched_total += stats["fetched"]
+                print(
+                    f"ReccoBeats features: {stats['fetched']} fetched, "
+                    f"{stats['cached']} already cached, {stats['failed']} "
+                    f"not in ReccoBeats, {stats['no_match']} no Spotify "
+                    f"match, {stats['skipped']} skipped "
+                    f"({stats['checked']} checked)."
+                )
+            else:
+                print(
+                    "ReccoBeats features: skipped, no Spotify match cache "
+                    f"at {cache_path} (pass --spotify-cache)."
+                )
+        if args.source in ("both", "preview"):
+            stats = fetch_previews(
+                tracks, store, limit=args.limit, refresh=args.refresh,
+            )
+            fetched_total += stats["fetched"]
+            print(
+                f"Apple preview features: {stats['fetched']} fetched, "
+                f"{stats['cached']} already cached, {stats['failed']} "
+                f"failed to analyze, {stats['no_match']} no strict "
+                f"iTunes match, {stats['skipped']} skipped "
+                f"({stats['checked']} checked)."
+            )
+        if fetched_total:
+            store.save()
+            print(
+                f"Measured features saved to "
+                f"{ai_dir / 'song-features.json'}."
+            )
+        else:
+            print("Nothing fetched; feature cache unchanged.")
+        return 0
+
     if args.command == "fetch-overviews":
         tracks = load_library(args.library)
         ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
@@ -646,11 +732,22 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "data-quality":
         tracks = load_library(args.library)
+        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+        feature_path = ai_dir / "song-features.json"
+        features = None
+        if feature_path.is_file():
+            store = FeatureStore(feature_path)
+            features = {
+                t.persistent_id: fused
+                for t in tracks
+                if (fused := store.fused_for(t)) is not None
+            }
         report = data_quality_report(
             tracks,
             known_genre=lambda t: genre_group(t.genre) != 7,
             energy=lambda t: flow_energy(t, now=dump_now()),
             examples=args.examples,
+            features=features,
         )
         if args.out is not None:
             Path(args.out).write_text(
@@ -791,6 +888,7 @@ def _run(args: argparse.Namespace) -> int:
                 time_budget=float(os.environ.get("SETER_AI_BUDGET", "600")),
                 overviews=overview_store,
                 overviews_enabled=settings.ai_overviews,
+                features=FeatureStore(ai_dir / "song-features.json"),
                 # Live per-song AI tag lines go to stderr (flushed in
                 # ai_tags._stderr_log) so they show in the terminal
                 # and the daily log while fetching, not just in the

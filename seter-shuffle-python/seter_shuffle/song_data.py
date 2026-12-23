@@ -38,6 +38,16 @@ work through first. `data_quality_report` aggregates coverage,
 confidence bands, marker/subgenre counts, and before/after
 examples (energy without the nudge vs with it) for a whole dump.
 The `data-quality` CLI command prints it; nothing is changed.
+
+MEASURED FEATURES (song_features.py, 2026-12-22). When the caller
+passes fused measured features per track, the report also carries
+feature coverage by source, mean fused confidence, and the songs
+whose sources disagree, so the worklist is visible instead of
+averaged away. Without them the report is exactly as before.
+Energy profiles ride along: full-file profiles count slow-start /
+late-peak songs with intro/peak examples (the EVIL J0RDAN shape),
+snippet profiles are counted separately and never presented as
+intro data.
 """
 
 from __future__ import annotations
@@ -45,9 +55,12 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
 from .tracks import Track
+
+if TYPE_CHECKING:
+    from .song_features import FusedFeatures
 
 # Ordered: first match wins, so specific subgenres sit above the
 # broader ones they contain ("lo-fi hip-hop" before "hip-hop"
@@ -233,6 +246,7 @@ def data_quality_report(
     known_genre: Callable[[Track], bool],
     energy: Callable[[Track], int],
     examples: int = 10,
+    features: "Mapping[str, FusedFeatures] | None" = None,
 ) -> dict:
     """Coverage + confidence + before/after examples for a dump.
 
@@ -275,7 +289,75 @@ def data_quality_report(
             "markers": list(data.markers), "nudge": data.nudge,
             "energy_before": before, "energy_after": after,
         })
+    feature_report = None
+    if features is not None:
+        source_counts: Counter[str] = Counter()
+        disagreements = []
+        profile_rows = []
+        full_profiles = snippet_profiles = 0
+        confidence_sum = 0.0
+        covered = 0
+        for track in tracks:
+            fused = features.get(track.persistent_id)
+            if fused is None:
+                continue
+            covered += 1
+            confidence_sum += fused.confidence
+            source_counts.update(s.source for s in fused.sources)
+            if fused.disagreement:
+                disagreements.append({
+                    "artist": track.artist, "title": track.name,
+                    "fused_energy": round(fused.energy, 1),
+                    "confidence": round(fused.confidence, 2),
+                    "max_gap": round(fused.max_gap, 1),
+                    "sources": {
+                        s.source: round(s.energy, 1) for s in fused.sources
+                    },
+                })
+            profile = fused.profile
+            if profile is not None:
+                if profile.get("kind") == "snippet":
+                    snippet_profiles += 1
+                elif profile.get("kind") == "full":
+                    full_profiles += 1
+                    if profile.get("slow_start") or profile.get("late_peak"):
+                        profile_rows.append({
+                            "artist": track.artist, "title": track.name,
+                            "fused_energy": round(fused.energy, 1),
+                            "intro_energy": round(
+                                float(profile["intro_energy"]), 1),
+                            "peak_energy": round(
+                                float(profile["peak_energy"]), 1),
+                            "outro_energy": round(
+                                float(profile["outro_energy"]), 1),
+                            "time_to_peak_s": float(
+                                profile["time_to_peak_s"]),
+                            "slow_start": bool(profile.get("slow_start")),
+                            "late_peak": bool(profile.get("late_peak")),
+                            "gap": round(
+                                float(profile["peak_energy"])
+                                - float(profile["intro_energy"]), 1),
+                        })
+        disagreements.sort(key=lambda row: -row["max_gap"])
+        profile_rows.sort(key=lambda row: -row["gap"])
+        feature_report = {
+            "covered": covered,
+            "sources": dict(sorted(source_counts.items())),
+            "mean_confidence": (
+                round(confidence_sum / covered, 3) if covered else 0.0
+            ),
+            "disagreements": disagreements[: max(0, examples)],
+            "disagreement_count": len(disagreements),
+            "full_profiles": full_profiles,
+            "snippet_profiles": snippet_profiles,
+            "slow_start_count": sum(
+                1 for row in profile_rows if row["slow_start"]),
+            "late_peak_count": sum(
+                1 for row in profile_rows if row["late_peak"]),
+            "profile_examples": profile_rows[: max(0, examples)],
+        }
     return {
+        "features": feature_report,
         "total": total,
         "confidence_mean": round(score_sum / total, 1) if total else 0.0,
         "confidence_bands": {b: bands.get(b, 0)
@@ -324,5 +406,49 @@ def format_data_quality(report: dict) -> list[str]:
         lines.append(
             f"  {ex['artist']} - {ex['title']}: "
             f"{ex['energy_before']} -> {ex['energy_after']} ({why})")
+    feature_report = report.get("features")
+    if feature_report is None:
+        lines.append(
+            "Measured features: no feature cache found "
+            "(run fetch-features to build one).")
+    else:
+        sources = ", ".join(
+            f"{name} {count}"
+            for name, count in feature_report["sources"].items())
+        lines.append(
+            f"Measured features: {feature_report['covered']}/{total} songs "
+            f"covered ({sources or 'no sources'}), mean fused confidence "
+            f"{feature_report['mean_confidence']:.2f}, "
+            f"{feature_report['disagreement_count']} source disagreements.")
+        for row in feature_report["disagreements"]:
+            votes = ", ".join(
+                f"{name} {value:.0f}"
+                for name, value in row["sources"].items())
+            lines.append(
+                f"  DISAGREE {row['artist']} - {row['title']}: "
+                f"fused {row['fused_energy']:.0f} ({votes})")
+        if feature_report.get("full_profiles") or feature_report.get(
+            "snippet_profiles"
+        ):
+            lines.append(
+                f"Energy profiles: {feature_report['full_profiles']} full, "
+                f"{feature_report['snippet_profiles']} snippet "
+                f"(preview only, not intro data), "
+                f"{feature_report['slow_start_count']} slow-start, "
+                f"{feature_report['late_peak_count']} late-peak.")
+            for row in feature_report["profile_examples"]:
+                flags = ", ".join(
+                    name for name, on in (
+                        ("slow-start", row["slow_start"]),
+                        ("late-peak", row["late_peak"]),
+                    ) if on)
+                peak_at = int(round(row["time_to_peak_s"]))
+                lines.append(
+                    f"  PROFILE {row['artist']} - {row['title']}: "
+                    f"intro {row['intro_energy']:.0f}, "
+                    f"peak {row['peak_energy']:.0f} at "
+                    f"{peak_at // 60}:{peak_at % 60:02d}, "
+                    f"outro {row['outro_energy']:.0f}, "
+                    f"fused {row['fused_energy']:.0f} ({flags})")
     lines.append("Nothing was changed.")
     return lines

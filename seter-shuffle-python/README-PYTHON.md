@@ -19,6 +19,50 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-22 (exp-2026-12-22.2, prerelease, NOT
+stable, never auto-installed): measured song features, Spencer's 2026-12-22 "pick the best two,
+or use all three and average it" delegated pick. The two sources
+are (1) ReccoBeats audio-features lookup through existing Spotify
+matches (key-free; energy, valence, danceability, tempo, loudness,
+acousticness, key/mode panel) and (2) local analysis of Apple
+30-second previews (iTunes Search, key-free, strict title/artist/
+duration match; ffmpeg or macOS afconvert decode, then stdlib DSP
+for loudness, crest, dynamic range, brightness, onset density,
+tempo). Full files on the Mac use the same analyzer and replace
+the preview result at higher weight when decodable; they are not a
+third vote. Fusion is confidence-weighted, never a naive average:
+per-source raw values, provenance, fetched date and confidence are
+kept in song-features.json, sources disagreeing by over 25 energy
+points are flagged in the AI prompt and in data-quality, and a
+guess can never overwrite a measurement. Local analysis also stores
+an energy profile (10s segment energies with timestamps): a full
+file proves intro/outro/mean/peak/time-to-peak and earns
+slow-start/late-peak flags (Spencer's EVIL J0RDAN case, slow about
+1:30 then high energy, ReccoBeats scalar 36), its fused scalar is
+65% mean + 35% peak so a slow intro cannot silently drag a
+late-peak song to its average, and the AI prompt plus data-quality
+show intro/peak/flags. A 30s preview only gets a labeled snippet
+profile (mean/peak inside the clip, position unknown) and never
+claims intro energy; ReccoBeats stays scalar-only. `./run.sh fetch-features
+[limit]` is the explicit fetch (no network during a Flow run;
+--source reccobeats|preview, --spotify-cache for the mirror
+track-cache.json, --refresh to re-fetch); the AI tagger prompt
+(PROMPT_VERSION 4) anchors energy to the measured panel, and the
+feature hash in the tag signature retags a song when its measured
+data lands. Live sample 2026-12-22 before any bulk fetch:
+ReccoBeats returned 27/30 sampled library songs in one batch call
+(calm mean energy 43, intense 64; Passing Out Pieces, Die For You
+and m.A.A.d city absent, empty content list not an error), preview
+analysis strict-matched 7/9 (EVIL J0RDAN and On Sight refused
+rather than matched to a wrong version) with RMS ordering White
+Ferrari -20.0 dBFS to SIRENS -8.0 dBFS. No Essentia/librosa or
+arousal/valence model exists in the core and none is faked;
+valence comes from ReccoBeats only. Untested on a Mac: afconvert
+decode path, fetch-features run.sh wiring, fm prompt with the
+measured section. Mac test if you want it: `./run.sh
+fetch-features 10`, then `./run.sh data-quality`. Tests: 1069 pass
+here (1035 baseline + 34 new in tests/test_song_features.py).
+
 EXPERIMENTAL 2026-12-22: better song data (subgenre + version
 markers + confidence) and honest sync wording (not stable, on top
 of exp-2026-12-21.1). Spencer's direction: the song data is weak,

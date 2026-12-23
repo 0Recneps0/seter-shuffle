@@ -7,6 +7,92 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-22 — EXPERIMENTAL exp-2026-12-22.2: measured song features (not a stable release)
+
+Experimental only, prerelease, never auto-installed, never merged
+into main as stable. Base is exp-2026-12-22.1. Spencer reviewed
+the direction Dec 22 and said publish today when ready; an
+independent review pass fixed: preview --limit now caps attempted
+songs not just successes, the unique-title Spotify fallback now
+requires an artist-token overlap (a unique title by a different
+artist is a different song), ambiguous Spotify cache entries are
+refused, unknown key (-1) is not printed, a corrupt feature-cache
+entry cannot crash put_source, HTTP reads are size-capped, and
+fetch-features no longer writes an empty cache claiming saved.
+Spencer delegated the data-source pick 2026-12-22 ("pick the best
+two, or use all three and average it"); chosen: ReccoBeats lookup
+through existing Spotify matches + local Apple-preview analysis,
+full Mac files replace preview at higher weight, confidence-
+weighted fusion, never a naive average.
+
+What changed:
+- New `seter_shuffle/song_features.py`: per-source measured
+  features with raw values, provenance, fetched date, confidence;
+  normalized 0..100 energy; confidence-weighted fusion with
+  >25-point disagreement flagging and confidence cut; local_file
+  replaces apple_preview in fusion; guess sources refused and a
+  low-confidence re-fetch cannot overwrite a measurement without
+  force. On-disk cache `song-features.json` (atomic save,
+  quarantine on corruption, same pattern as ai-tags.json).
+- ReccoBeats fetcher: batch GET /v1/audio-features?ids= (40/call,
+  key-free) keyed by Spotify IDs from the mirror track-cache.json
+  (exact normalized title+artist, else unique-title with
+  artist-token overlap, ambiguous refused). Live sample first, no bulk fetch: 27/30 sampled songs
+  returned, 3 absent as empty content; calm mean energy 43,
+  intense 64, EVIL J0RDAN 36 is the kind of outlier source two
+  exists to catch.
+- Apple preview fetcher + analyzer: iTunes Search strict match
+  (title, artist token, duration within 3s, preview required),
+  about 20 calls/min pacing, decode via ffmpeg else afconvert,
+  stdlib DSP (RMS loudness, crest, dynamic range, zero-crossing
+  brightness, onset density, tempo by onset autocorrelation
+  folded to 70..180 for octave ambiguity). Live sample: 7/9
+  strict matches, RMS White Ferrari -20.0 dBFS to SIRENS -8.0.
+  No Essentia/librosa/arousal-valence model in core, none faked.
+- New explicit `fetch-features` command (CLI + run.sh, read-only
+  for Music, no lock): --limit, --source, --spotify-cache,
+  --refresh. No network during a normal Flow run.
+- AI tagger: PROMPT_VERSION 4, measured feature panel line in the
+  prompt with instructions anchoring energy to it, feature hash
+  in the tag signature so songs retag when features land.
+- `data-quality` now reports measured-feature coverage by source,
+  mean fused confidence, and disagreement examples when a feature
+  cache exists; says so plainly when none does.
+- Energy profile (Spencer 2026-12-22 22:03 PT: EVIL J0RDAN "starts
+  out slow for a min 30 then is high energy"; ReccoBeats scalar 36,
+  preview could not strict-match). Local analysis splits decoded
+  audio into 10s windows, segment energy from the same
+  loudness/onset/brightness calibration, stored raw with timestamps.
+  Full file only: intro (first 30s), outro (last 30s), mean, peak,
+  time-to-peak (peak segment start), slow_start (duration >=60s,
+  intro <=45, peak >=65, gap >=25, peak at >=45s) and late_peak
+  (peak >=65 at >=60s and >=1/3 through) flags. Full-file scalar is
+  65% mean + 35% peak, documented and tested, so a slow intro
+  cannot drag a late-peak song to an unflagged low scalar. Preview
+  gets a labeled snippet profile only (mean/peak inside the clip,
+  position unknown, flags not assessed, intro keys stripped even
+  from a lying cache); ReccoBeats stays scalar-only. Prompt panel
+  and data-quality carry intro/peak/flags and slow-start examples.
+  Synthetic EVIL J0RDAN shape (quiet 90s, loud 90s): intro 18,
+  mean 57, peak 97 at 1:30, outro 97, scalar 71, both flags set;
+  fused with ReccoBeats 36 it reads 54 with SOURCES DISAGREE plus
+  slow-start/late-peak, not a silent 36.
+- Tests: 1069 pass (1035 baseline + 34 new in
+  tests/test_song_features.py, including 7 energy-profile tests
+  and 3 independent-review fix tests;
+  prompt-version pin updated to 4, run.sh command-list pins updated
+  for fetch-features).
+- Known limits / untested on Mac: afconvert decode path, real
+  local-file decode of Spencer's library (which Apple Music
+  downloads decode at all, so full profiles exist only where a
+  file does), fetch-features run.sh wiring, fm prompt with measured section,
+  preview snippet bias (usually a loud section; low confidence and
+  lower fusion weight by design), preview tempo octave errors
+  (fallback only behind ReccoBeats tempo), ReccoBeats values are
+  third-party estimates, Spotify match cache must reach the Mac
+  (default <ai dir>/spotify-track-cache.json or --spotify-cache)
+  before the ReccoBeats leg can run there.
+
 ## 2026-12-22 — EXPERIMENTAL: better song data + honest sync wording (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,
