@@ -28,7 +28,13 @@ Commands:
                        key-free) into <ai dir>/song-features.json.
                        Confidence-fused per song; skips cached songs
                        and failures, never touches a playlist.
-                       --limit caps the fetch, --source picks a source.
+                       --limit caps attempted songs, --source picks
+                       a source. --source deezer is explicit only
+                       (never part of both): panel-only Deezer
+                       bpm/gain, zero fusion weight, no energy
+                       vote; a one-time backfill before Deezer's
+                       unauthenticated API ends (expected Jan 2027),
+                       chunked with --limit.
   fetch-overviews      Fetch song overviews (Wikipedia + MusicBrainz,
                        key-free) for library songs with no cached
                        .txt, into <ai dir>/song-overviews/. Vibe-first
@@ -128,6 +134,7 @@ from .settings import Settings
 from .song_data import data_quality_report, format_data_quality
 from .song_features import (
     FeatureStore,
+    fetch_deezer,
     fetch_previews,
     fetch_reccobeats,
     load_spotify_cache,
@@ -465,7 +472,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "fetch-features",
         help="fetch measured song features (ReccoBeats + Apple preview "
-        "analysis, key-free; writes only song-features.json)",
+        "analysis, or panel-only Deezer bpm/gain with --source deezer; "
+        "key-free; writes only song-features.json)",
     )
     _add_common(p)
     p.add_argument("--ai-dir", default=None,
@@ -473,8 +481,11 @@ def build_parser() -> argparse.ArgumentParser:
                    "(default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
     p.add_argument("--limit", type=int, default=None,
                    help="fetch at most N songs per source this run")
-    p.add_argument("--source", choices=["both", "reccobeats", "preview"],
-                   default="both", help="which measured source to fetch")
+    p.add_argument("--source",
+                   choices=["both", "reccobeats", "preview", "deezer"],
+                   default="both",
+                   help="which measured source to fetch (deezer is "
+                   "explicit only and never part of both)")
     p.add_argument("--spotify-cache", default=None,
                    help="spotify-mirror track-cache.json for ReccoBeats "
                    "matching (default: <ai dir>/spotify-track-cache.json "
@@ -606,6 +617,7 @@ def _run(args: argparse.Namespace) -> int:
         ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
         store = FeatureStore(ai_dir / "song-features.json")
         fetched_total = 0
+        misses_recorded = 0
         if args.source in ("both", "reccobeats"):
             cache_path = (
                 Path(args.spotify_cache) if args.spotify_cache
@@ -630,6 +642,23 @@ def _run(args: argparse.Namespace) -> int:
                     "ReccoBeats features: skipped, no Spotify match cache "
                     f"at {cache_path} (pass --spotify-cache)."
                 )
+        if args.source == "deezer":
+            stats = fetch_deezer(
+                tracks, store, limit=args.limit, refresh=args.refresh,
+                log=lambda message: print(
+                    message, file=sys.stderr, flush=True),
+            )
+            fetched_total += stats["fetched"]
+            misses_recorded += stats["misses_recorded"]
+            print(
+                f"Deezer panel features: {stats['fetched']} fetched, "
+                f"{stats['cached']} already cached or fresh miss, "
+                f"{stats['no_match']} no strict match "
+                f"({stats['ambiguous']} ambiguous, refused), "
+                f"{stats['failed']} failed, {stats['skipped']} skipped "
+                f"({stats['checked']} checked). Panel only: no energy "
+                "vote."
+            )
         if args.source in ("both", "preview"):
             stats = fetch_previews(
                 tracks, store, limit=args.limit, refresh=args.refresh,
@@ -642,7 +671,7 @@ def _run(args: argparse.Namespace) -> int:
                 f"iTunes match, {stats['skipped']} skipped "
                 f"({stats['checked']} checked)."
             )
-        if fetched_total:
+        if fetched_total or misses_recorded:
             store.save()
             print(
                 f"Measured features saved to "

@@ -76,6 +76,7 @@
 #                                   change); they print only their
 #                                   result on stdout.
 #   ./run.sh fetch-features [limit]
+#   ./run.sh fetch-features deezer [limit]
 #                                   fetch measured song features
 #                                   (ReccoBeats via Spotify matches +
 #                                   Apple 30s preview analysis,
@@ -83,7 +84,15 @@
 #                                   song-features.json; confidence-
 #                                   fused, skips cached songs and
 #                                   failures, never touches a
-#                                   playlist; limit caps the fetch.
+#                                   playlist; limit caps attempted
+#                                   songs. The deezer form is
+#                                   explicit only: panel-only Deezer
+#                                   bpm/gain (no energy vote), a
+#                                   one-time backfill before Deezer's
+#                                   unauthenticated API ends
+#                                   (expected Jan 2027); chunk it
+#                                   with a limit, e.g.
+#                                   fetch-features deezer 50.
 #   ./run.sh fetch-overviews [limit]
 #                                   fetch song overviews (Wikipedia +
 #                                   MusicBrainz, key-free) for library
@@ -1246,7 +1255,7 @@ fi
 case "$CMD" in
   audit|data-quality|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
   *)
-    echo "usage: $0 {audit|data-quality|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|data-quality|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|fetch-features deezer [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -3954,9 +3963,17 @@ case "$CMD" in
   fetch-features)
     # Read-only for Music (writes only song-features.json in the
     # AI state dir), so it takes no lock and needs no mapping.
-    # $2 is an optional fetch cap, same rule as fetch-overviews.
+    # $2 is an optional fetch cap, same rule as fetch-overviews, or
+    # the word deezer for the explicit panel-only Deezer backfill
+    # with $3 as its cap. Deezer never runs as part of the default.
     log "fetch-features (no Music changes)"
-    if [ -n "${2:-}" ]; then
+    if [ "${2:-}" = "deezer" ]; then
+      if [ -n "${3:-}" ]; then
+        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer --limit "$3" || exit 1
+      else
+        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer || exit 1
+      fi
+    elif [ -n "${2:-}" ]; then
       step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --limit "$2" || exit 1
     else
       step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" || exit 1

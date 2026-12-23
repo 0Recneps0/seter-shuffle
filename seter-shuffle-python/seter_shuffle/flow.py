@@ -229,6 +229,7 @@ from __future__ import annotations
 import random
 import statistics
 import sys
+from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Mapping, Sequence
@@ -317,6 +318,12 @@ _FALLBACK_GENRE_NUDGE: dict[int, int] = {
 }
 
 
+_GENRE_OVERRIDES: tuple[tuple[str, int], ...] = (
+    ("alternative rap", 2), ("alternative hip", 2), ("alternative r&b", 2),
+    ("alternative folk", 5), ("alternative country", 5), ("dancehall", 10),
+)
+
+
 def _group_with(groups: tuple[tuple[int, tuple[str, ...]], ...], genre: str | None) -> int:
     if not genre:
         return 7
@@ -328,7 +335,16 @@ def _group_with(groups: tuple[tuple[int, tuple[str, ...]], ...], genre: str | No
 
 
 def genre_group(genre: str | None) -> int:
-    """Genre group by substring matching (case-insensitive)."""
+    """Genre group by substring matching (case-insensitive).
+
+    Compound catalog genres are checked first: "Alternative Rap" and
+    friends contain "alternative" and used to score as rock, and
+    "Dancehall" contains "dance" and used to score as pop/dance.
+    """
+    lowered = str(genre or "").lower()
+    for needle, group in _GENRE_OVERRIDES:
+        if needle in lowered:
+            return group
     return _group_with(_GENRE_GROUPS, genre)
 
 
@@ -529,6 +545,8 @@ FLOW_SHAPES: tuple[str, ...] = ("arc", "rise", "fall", "wave")
 
 def normalize_flow_shape(shape: str | None) -> str:
     """A Flow shape name, lowercased; anything unknown reads as arc."""
+    if shape in FLOW_SHAPES:
+        return shape
     if shape is None:
         return "arc"
     cleaned = str(shape).strip().lower()
@@ -1240,6 +1258,7 @@ def _flow_order_cost(
     mood_weight: int,
     lo: int = 0,
     hi: int | None = None,
+    limit: float = float("inf"),
 ) -> float:
     """Total cost of a finished Flow order, for the polish pass.
 
@@ -1259,6 +1278,10 @@ def _flow_order_cost(
         hi = len(order) - 1
     total_cost = 0.0
     for position in range(lo, hi + 1):
+        # Every term below is >= 0, so once the running total reaches
+        # `limit` the final one must too: stop scoring a losing move.
+        if total_cost >= limit:
+            return total_cost
         i = order[position]
         total_cost += abs(energies[i] - targets[position])
         # Directional term, same as the walk: above target while
@@ -1281,11 +1304,17 @@ def _flow_order_cost(
         if spacing > 0:
             window = order[max(0, position - spacing):position]
             key = artist_keys[i]
-            if key != "" and any(artist_keys[j] == key for j in window):
-                total_cost += 1000
+            if key != "":
+                for j in window:
+                    if artist_keys[j] == key:
+                        total_cost += 1000
+                        break
             album = album_keys[i]
-            if album != "" and any(album_keys[j] == album for j in window):
-                total_cost += _ALBUM_SPACING_PENALTY
+            if album != "":
+                for j in window:
+                    if album_keys[j] == album:
+                        total_cost += _ALBUM_SPACING_PENALTY
+                        break
         if position == 0:
             continue
         prev = order[position - 1]
@@ -1374,7 +1403,9 @@ def _polish_flow_order(
             prefix.append(running)
             running += clock.capped_duration(pool_index)
 
-    def range_cost(candidate: list[int], lo: int, hi: int) -> float:
+    def range_cost(
+        candidate: list[int], lo: int, hi: int, limit: float = float("inf")
+    ) -> float:
         # Only the span a swap can affect is rescored: the two
         # positions, their transitions, and spacing windows that
         # reach back to them. With the time-aware clock, targets
@@ -1393,8 +1424,11 @@ def _polish_flow_order(
         return _flow_order_cost(
             candidate, energies, groups, years, artist_keys,
             album_keys, spacing, targets, moods, mood_weight,
-            lo=lo, hi=hi,
+            lo=lo, hi=hi, limit=limit,
         )
+
+    # Cost of the CURRENT order per span, reused until a move lands.
+    current_costs: dict[tuple[int, int], float] = {}
 
     def adjacent_repeats(candidate: list[int]) -> set[tuple[str, str]]:
         repeats = set()
@@ -1449,10 +1483,13 @@ def _polish_flow_order(
             total - 1,
             max(last + 1, last + spacing, last + _GENRE_STREAK_MAX_RUN + 1),
         )
-        if range_cost(candidate, lo, hi) >= \
-                range_cost(order, lo, hi) - 1e-9:
+        current = current_costs.get((lo, hi))
+        if current is None:
+            current = current_costs[lo, hi] = range_cost(order, lo, hi)
+        if range_cost(candidate, lo, hi, current - 1e-9) >= current - 1e-9:
             return False
         order = candidate
+        current_costs.clear()
         if clock.active:
             running = 0.0
             for pos, pool_index in enumerate(order):
@@ -1531,6 +1568,7 @@ def _polish_flow_order(
     def run_phases(start: list[int], use_relocate: bool) -> list[int]:
         nonlocal order
         order = list(start)
+        current_costs.clear()
         if clock.active:
             running = 0.0
             for pos, pool_index in enumerate(order):
@@ -1710,17 +1748,27 @@ def flow_order(
         # strand against, so the set stays empty at the last slot.
         stranded: set[int] = set()
         if later_targets:
+            later_sorted = sorted(later_targets)
+            # Energies are small integers, so each distinct value is
+            # judged once, against its two nearest later targets.
+            verdicts: dict[int, bool] = {}
             for i in range(n):
                 if used[i]:
                     continue
-                fit_now = abs(energies[i] - target)
-                fit_later = min(
-                    abs(energies[i] - t) for t in later_targets
-                )
-                if (
-                    fit_later >= _STRANDED_MIN_LATER_MISS
-                    and fit_later - fit_now >= _STRANDED_IMPROVEMENT
-                ):
+                energy = energies[i]
+                verdict = verdicts.get(energy)
+                if verdict is None:
+                    fit_now = abs(energy - target)
+                    k = bisect_left(later_sorted, energy)
+                    fit_later = min(
+                        abs(energy - t)
+                        for t in later_sorted[max(0, k - 1):k + 1]
+                    )
+                    verdict = verdicts[energy] = (
+                        fit_later >= _STRANDED_MIN_LATER_MISS
+                        and fit_later - fit_now >= _STRANDED_IMPROVEMENT
+                    )
+                if verdict:
                     stranded.add(i)
         best_idx = -1
         best_key: tuple[float, int, int, int] | None = None

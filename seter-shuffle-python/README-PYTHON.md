@@ -19,6 +19,43 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-22 (exp-2026-12-22.3, prerelease, NOT
+stable, never auto-installed, on top of exp-2026-12-22.2):
+Claude's 2026-12-22 patch, reviewed and partly integrated. Adopted:
+the Flow ordering speedup (identical output in review,
+regression-pinned here), compound-genre overrides in
+genre_group only (Alternative Rap/Hip/R&B -> 2, Alternative
+Folk/Country -> 5, Dancehall -> 10; the BPM-present legacy
+energy path is untouched), and the dump-library.applescript
+script-properties change (UNTESTED ON A MAC: needs a dump
+diff + timing run there). Rejected: Claude's measured.py
+Deezer energy blend, because its gain sign is inverted (live
+sample: gain correlates r=+0.83 with ReccoBeats loudness,
+more negative = quieter; his measured energy correlated
+r=-0.41 with ReccoBeats energy, White Ferrari 81.6 vs 10).
+Adapted instead: Deezer as a panel-only source inside
+song_features.py. `./run.sh fetch-features deezer [limit]`
+(or CLI `fetch-features --source deezer`) is explicit only,
+never part of the default fetch, caps attempted songs with
+the limit, goes favorites/most-played first, strict-matches
+(title/version, artist, duration within 3s; album match
+preferred, ambiguous bpm/gain refused, duration-unknown
+flagged at lower confidence), and stores raw bpm/gain in
+song-features.json with provenance. It carries zero fusion
+weight and no energy vote: the prompt panel and data-quality
+show deezer tempo and deezer_gain_db (integrated loudness,
+more negative = quieter) with tempo/loudness divergence
+flags, and fused energy is unchanged by its presence.
+Deezer's unauthenticated API is expected to end in January
+2027, so this is a one-time backfill and cached data keeps
+working; a bulk run needs Spencer's approval, chunked with
+a limit, and none has run. Untested on a Mac: the
+dump-library change, the Deezer fetch there, plus the
+exp-2026-12-22.2 list below (afconvert, local-file decode,
+fetch-features wiring, fm measured prompt). Tests:
+1102 pass here (1069 baseline + 33 new in
+tests/test_deezer_panel.py).
+
 EXPERIMENTAL 2026-12-22 (exp-2026-12-22.2, prerelease, NOT
 stable, never auto-installed): measured song features, Spencer's 2026-12-22 "pick the best two,
 or use all three and average it" delegated pick. The two sources

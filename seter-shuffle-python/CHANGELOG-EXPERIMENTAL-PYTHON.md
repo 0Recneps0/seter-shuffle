@@ -7,6 +7,104 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-22 — EXPERIMENTAL exp-2026-12-22.3: Flow speedup, genre fix, Deezer panel source (not a stable release)
+
+Experimental only, prerelease, never auto-installed, never merged
+into main as stable. Base is exp-2026-12-22.2. Spencer approved
+publishing Dec 22 evening after review. Claude
+supplied a two-commit patch (faster Flow, compound-genre fix,
+faster library dump, plus a Deezer measured-tempo/loudness
+energy blend). It was reviewed before integration; parts were
+adopted, one part was adapted, and one part was rejected:
+
+Adopted from Claude's patch:
+- Flow ordering speedup in flow.py (stranded check by bisect +
+  per-energy memo, polish current-cost cache, early-exit
+  _flow_order_cost limit, micro-optimizations). Review found
+  identical output on 430 randomized cases at 2.5-2.9x; this
+  integration adds a genre/ordering regression pin
+  (tests/test_deezer_panel.py) because the patch added none.
+- Compound-genre overrides in genre_group only: Alternative
+  Rap/Hip/R&B -> group 2, Alternative Folk/Country -> group 5,
+  Dancehall -> group 10 (previously rock/rock/pop-dance by
+  substring accident). The BPM-present legacy energy path is
+  untouched and pinned invariant in tests; only the missing-BPM
+  fallback and genre grouping move.
+- bridge/dump-library.applescript reads its per-song lists
+  through script properties ("item i of my x") to cut CPU on big
+  libraries. Helper semantics are byte-identical, but this is
+  UNTESTED ON A MAC: syntax and speed are unproven until a Mac
+  run diffs its dump against the old script's and times both.
+- The stale installer test fix (expects 3.5) was already in this
+  tree; no-op. The patch zip's stale __version__ 3.0.11 and
+  missing exec bits / SeTeR-Shuffle-Install.command were not
+  copied over; this tree's files win.
+
+Rejected from Claude's patch:
+- measured.py, measured.json, the `measure` CLI, the
+  measured_blend Flow wiring and its settings knob. The gain
+  sign in that blend is inverted: in the live sample Deezer
+  gain correlates r=+0.83 with ReccoBeats loudness (more
+  negative = quieter, same direction as loudness), while the
+  patch's measured energy correlated r=-0.41 with ReccoBeats
+  energy (White Ferrari read 81.6 against ReccoBeats 10). No
+  energy vote comes from Deezer.
+
+Adapted instead, inside the existing song_features.py:
+- Deezer as a panel-only source in song-features.json:
+  `fetch-features --source deezer` (CLI) or
+  `./run.sh fetch-features deezer [limit]`, explicit only and
+  never part of --source both. --limit caps attempted songs,
+  favorites/most-played first. Strict matching (normalized
+  title with feat-parenthetical stripped and version markers
+  required to match, artist exact or prefix-plus-joiner,
+  duration within 3s), hardened from the patch: all strict
+  candidates are collected, an album match is preferred when
+  the library album is known, candidates with materially
+  different bpm/gain are refused as ambiguous, duration-
+  unknown matches are flagged at lower confidence, Deezer ids
+  are validated int-like before URL use, and non-string fields
+  are a miss/failure, never a crash. Requests use the capped
+  default_http_get (5MB/25s), pace at least 0.2s apart, retry
+  quota/busy with backoff, stop after 3 failures in a row, and
+  a LookupFailed is never cached as a miss. Real misses are
+  recorded with a retry date (90 days); bpm and gain both null
+  is a miss, not a hit.
+- Stored raw {bpm, gain, deezer_id, isrc, album, duration}
+  with provenance {matched title/artist/album, query,
+  duration_verified} and confidence 0.7 duration-verified /
+  0.45 unverified. Zero fusion weight: fused energy,
+  confidence and disagreement are unchanged by Deezer
+  presence, a Deezer-only song fuses to no measured energy
+  (no division by zero, no invented number), and a stored
+  deezer "energy" in the cache is discarded on load.
+- Panel: tempo precedence ReccoBeats > Deezer bpm > preview
+  estimate; tempo disagreement over 3% is flagged (clean
+  2:1/1:2 labeled octave); gain shows as deezer_gain_db,
+  integrated loudness in the sign-corrected direction (more
+  negative = quieter, not negated), with divergence from
+  ReccoBeats loudness over 4 dB flagged. data-quality counts
+  Deezer coverage separately and averages fused confidence
+  over energy-covered songs only. The prompt panel line is
+  self-describing, so PROMPT_VERSION stays 4; the feature
+  hash retags only songs whose panel changed.
+- Deezer's unauthenticated API is expected to end in January
+  2027. This fetch is a one-time backfill; cached data keeps
+  working after the API ends. A bulk run needs Spencer's
+  approval and should be chunked with --limit (for example
+  `./run.sh fetch-features deezer 50`); no bulk fetch has run.
+
+Tests: 1102 pass (1069 baseline + 33 new in
+tests/test_deezer_panel.py: genre overrides + BPM-energy
+invariance, Flow ordering pin, Deezer matching/ambiguity/
+crash-safety, fusion-no-vote, panel flags, CLI/run.sh wiring). Untested on a Mac: the
+dump-library script-properties change (dump diff + timing
+needed), the Deezer fetch on the Mac (run.sh wiring and live
+Deezer answers), and everything already listed under
+exp-2026-12-22.2 (afconvert decode path, real local-file
+decode, fetch-features run.sh wiring, fm prompt with the
+measured section).
+
 ## 2026-12-22 — EXPERIMENTAL exp-2026-12-22.2: measured song features (not a stable release)
 
 Experimental only, prerelease, never auto-installed, never merged

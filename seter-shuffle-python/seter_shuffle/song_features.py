@@ -65,6 +65,25 @@ touches the network. Everything is fail-soft: a failed fetch leaves
 the song with whatever it already had, which may be nothing, and
 tagging then works exactly as before.
 
+DEEZER PANEL SOURCE (adapted from Claude's 2026-12-23 patch,
+reviewed before integration). Claude's parallel measured.py
+blended Deezer bpm/gain into Flow energy with the gain sign
+INVERTED: in the live sample gain correlates r=+0.83 with
+ReccoBeats loudness (more negative = quieter, same direction as
+loudness), while his measured energy correlated r=-0.41 with
+ReccoBeats energy (White Ferrari read 81.6 against ReccoBeats
+10). So Deezer here is PANEL-ONLY: strict-matched bpm and gain
+are stored raw, shown in the prompt panel and data-quality, and
+carry zero fusion weight and no energy vote, ever. Gain is shown
+as deezer_gain_db, an integrated-loudness figure in the same
+direction as ReccoBeats loudness (more negative = quieter); it
+is not negated and not turned into energy. Deezer's
+unauthenticated API is expected to end in January 2027, so
+`fetch-features --source deezer` (explicit only, never part of
+--source both) is a one-time backfill: cached data keeps
+working after the API ends. A bulk run needs Spencer's approval
+and should be chunked with --limit.
+
 Standard library only. HTTP and subprocess decoding go through
 injectable callables so tests never touch the network or a Mac.
 """
@@ -87,7 +106,7 @@ import urllib.parse
 import urllib.request
 import wave
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
@@ -125,7 +144,17 @@ SOURCES = {
     "reccobeats": (1.0, 0.80),
     "apple_preview": (0.7, 0.55),
     "local_file": (1.0, 0.85),
+    # Panel-only: base fusion weight 0.0, no energy vote (see the
+    # module docstring for the inverted-gain-sign review). The
+    # default confidence is the duration-verified match confidence.
+    "deezer": (0.0, 0.70),
 }
+
+# Sources that may vote on fused energy. Deezer is deliberately
+# absent; fuse_sources enforces this even if a cache entry carries
+# a stored deezer "energy" value.
+VOTING_SOURCES = frozenset({"reccobeats", "apple_preview", "local_file"})
+PANEL_ONLY_SOURCES = frozenset({"deezer"})
 
 RECCOBEATS_BASE = os.environ.get(
     "SETER_FEATURES_RECCOBEATS_BASE", "https://api.reccobeats.com"
@@ -133,6 +162,12 @@ RECCOBEATS_BASE = os.environ.get(
 ITUNES_BASE = os.environ.get(
     "SETER_FEATURES_ITUNES_BASE", "https://itunes.apple.com"
 )
+DEEZER_BASE = os.environ.get(
+    "SETER_FEATURES_DEEZER_BASE", "https://api.deezer.com"
+)
+_DEEZER_DELAY = 0.2  # seconds between requests; Deezer allows about 10/s
+_DEEZER_MISS_RETRY_DAYS = 90
+_DEEZER_UNVERIFIED_CONFIDENCE = 0.45
 _USER_AGENT = "SeTeRShuffle/3.5 (experimental; local Apple Music helper)"
 _RECCO_BATCH = 40
 _RECCO_DELAY = 0.5
@@ -182,9 +217,24 @@ def _num(value: object) -> float | None:
         return None
     try:
         out = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return out if math.isfinite(out) else None
+
+
+def _num_in_range(value: object, lo: float, hi: float) -> float | None:
+    """A numeric field inside [lo, hi], else None. Strings are not
+    numbers here (a string bpm is malformed data, not a tempo),
+    bools are not numbers, and 0 is Deezer's "not measured"."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number) or number == 0 or not lo <= number <= hi:
+        return None
+    return number
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +247,7 @@ class SourceFeature:
     """One measured source's view of one song. Raw is kept verbatim."""
 
     source: str
-    energy: float  # normalized 0..100
+    energy: float | None  # normalized 0..100; None for panel-only
     confidence: float  # 0..1
     fetched_at: str  # ISO date
     provenance: Mapping[str, object] = field(default_factory=dict)
@@ -205,7 +255,9 @@ class SourceFeature:
 
     def to_dict(self) -> dict:
         return {
-            "energy": round(self.energy, 2),
+            "energy": (
+                round(self.energy, 2) if self.energy is not None else None
+            ),
             "confidence": round(self.confidence, 3),
             "fetched_at": self.fetched_at,
             "provenance": dict(self.provenance),
@@ -214,17 +266,36 @@ class SourceFeature:
 
     @classmethod
     def from_dict(cls, source: str, data: Mapping) -> "SourceFeature | None":
-        energy = _num(data.get("energy"))
         confidence = _num(data.get("confidence"))
-        if energy is None or confidence is None or source not in SOURCES:
+        if confidence is None or source not in SOURCES:
             return None
+        raw = data.get("raw") if isinstance(data.get("raw"), Mapping) else {}
+        if source in PANEL_ONLY_SOURCES:
+            # Panel-only honesty is enforced on load, not trusted
+            # from the cache: a stored deezer energy is discarded,
+            # and a deezer record with neither bpm nor gain is a
+            # miss wearing a hit's clothes, so it reads as absent.
+            if (
+                _num_in_range(raw.get("bpm"), 40, 250) is None
+                and _num_in_range(raw.get("gain"), -40, 20) is None
+            ):
+                return None
+            energy = None
+        else:
+            parsed = _num(data.get("energy"))
+            if parsed is None:
+                return None
+            energy = _clamp(parsed)
         return cls(
             source=source,
-            energy=_clamp(energy),
+            energy=energy,
             confidence=max(0.0, min(1.0, confidence)),
             fetched_at=str(data.get("fetched_at") or ""),
-            provenance=data.get("provenance") or {},
-            raw=data.get("raw") or {},
+            provenance=(
+                data.get("provenance")
+                if isinstance(data.get("provenance"), Mapping) else {}
+            ),
+            raw=raw,
         )
 
 
@@ -296,25 +367,37 @@ def _fmt_time(seconds: float) -> str:
 class FusedFeatures:
     """Confidence-weighted fusion of the measured sources for a song."""
 
-    energy: float  # 0..100
-    confidence: float  # 0..1
+    energy: float | None  # 0..100; None when only panel data exists
+    confidence: float  # 0..1; 0 when no source voted on energy
     sources: tuple[SourceFeature, ...]  # sources that voted
     disagreement: bool
     max_gap: float
     panel: Mapping[str, float]  # valence/danceability/tempo/... when known
     profile: Mapping[str, object] | None = None  # full or snippet, cleaned
+    panel_sources: tuple[SourceFeature, ...] = ()  # panel-only (deezer)
+    panel_flags: tuple[str, ...] = ()  # tempo/loudness divergence notes
+    tempo_source: str | None = None  # which source panel["tempo"] came from
 
     def panel_line(self) -> str:
         """The one line the AI tagger prompt carries for this song."""
-        votes = " + ".join(
-            f"{s.source} {s.energy:.0f}" for s in self.sources
-        )
-        parts = [
-            f"measured energy {self.energy:.0f} "
-            f"(confidence {self.confidence:.2f}; {votes}"
-            + ("; SOURCES DISAGREE" if self.disagreement else "")
-            + ")"
-        ]
+        if self.energy is not None:
+            votes = " + ".join(
+                f"{s.source} {s.energy:.0f}"
+                for s in self.sources if s.energy is not None
+            )
+            parts = [
+                f"measured energy {self.energy:.0f} "
+                f"(confidence {self.confidence:.2f}; {votes}"
+                + ("; SOURCES DISAGREE" if self.disagreement else "")
+                + ")"
+            ]
+        else:
+            # Panel data with no energy vote: say so in the line
+            # itself, so the tagger cannot read tempo/gain as an
+            # energy measurement. This self-describing line is why
+            # PROMPT_VERSION does not bump for Deezer; the feature
+            # hash retags only songs whose panel actually changed.
+            parts = ["no measured energy (panel data only, no energy vote)"]
         for key, label, scale in (
             ("valence", "valence", 100),
             ("danceability", "danceability", 100),
@@ -322,8 +405,22 @@ class FusedFeatures:
             ("tempo", "tempo bpm", 1),
             ("loudness", "loudness db", 1),
         ):
-            if key in self.panel:
-                parts.append(f"{label} {self.panel[key] * scale:.0f}")
+            if key not in self.panel:
+                continue
+            if key == "tempo" and self.tempo_source == "deezer":
+                continue  # the deezer tempo line below carries it
+            parts.append(f"{label} {self.panel[key] * scale:.0f}")
+        if "deezer_tempo_bpm" in self.panel:
+            parts.append(
+                f"deezer tempo bpm {self.panel['deezer_tempo_bpm']:.0f}"
+            )
+        if "deezer_gain_db" in self.panel:
+            parts.append(
+                f"deezer_gain_db {self.panel['deezer_gain_db']:.1f} "
+                "(integrated loudness, more negative = quieter)"
+            )
+        for flag in self.panel_flags:
+            parts.append(flag)
         if ("key" in self.panel and "mode" in self.panel
                 and 0 <= self.panel["key"] <= 11):
             mode = "major" if self.panel["mode"] >= 0.5 else "minor"
@@ -356,17 +453,51 @@ class FusedFeatures:
         so a song retags when its measured features arrive or change."""
         raw = json.dumps(
             {
-                "energy": round(self.energy, 1),
+                "energy": (
+                    round(self.energy, 1) if self.energy is not None else None
+                ),
                 "confidence": round(self.confidence, 2),
                 "sources": {
-                    s.source: round(s.energy, 1) for s in self.sources
+                    s.source: round(s.energy, 1)
+                    for s in self.sources if s.energy is not None
+                },
+                "panel_sources": {
+                    s.source: {
+                        "confidence": round(s.confidence, 3),
+                        "bpm": _num_in_range(s.raw.get("bpm"), 40, 250),
+                        "gain": _num_in_range(s.raw.get("gain"), -40, 20),
+                    }
+                    for s in self.panel_sources
                 },
                 "panel": {k: round(v, 3) for k, v in sorted(self.panel.items())},
+                "panel_flags": list(self.panel_flags),
+                "tempo_source": self.tempo_source,
                 "profile": dict(self.profile) if self.profile else None,
             },
             sort_keys=True,
         )
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _tempo_disagreement(
+    deezer_bpm: float, reference_bpm: float, reference_label: str
+) -> str | None:
+    """Flag text when Deezer tempo disagrees with the reference
+    tempo by more than 3%, or None. A clean 2:1 / 1:2 ratio (within
+    3% of exact double/half) is labeled an octave disagreement,
+    the usual half/double-time reading, not a different song."""
+    if reference_bpm <= 0:
+        return None
+    ratio = deezer_bpm / reference_bpm
+    if abs(ratio - 1.0) <= 0.03:
+        return None
+    octave = ""
+    if abs(ratio - 2.0) / 2.0 <= 0.03 or abs(ratio - 0.5) / 0.5 <= 0.03:
+        octave = " (octave)"
+    return (
+        f"TEMPO DISAGREE deezer {deezer_bpm:.0f} vs "
+        f"{reference_label} {reference_bpm:.0f} bpm{octave}"
+    )
 
 
 def fuse_sources(sources: Sequence[SourceFeature]) -> FusedFeatures | None:
@@ -375,33 +506,55 @@ def fuse_sources(sources: Sequence[SourceFeature]) -> FusedFeatures | None:
     A local_file result replaces apple_preview (same analyzer, more
     audio); the preview stays in the cache for provenance but does
     not vote. Weights are base weight times confidence.
+
+    Deezer is panel-only: it never votes, never changes fused
+    energy/confidence/disagreement, and a Deezer-only song fuses to
+    energy None with its tempo/gain in the panel (no division by a
+    zero total weight, and no invented energy). Panel tempo
+    precedence is ReccoBeats, then Deezer bpm, then the local
+    preview/file tempo estimate.
     """
     by_source = {s.source: s for s in sources if s.source in SOURCES}
     if "local_file" in by_source:
         by_source.pop("apple_preview", None)
-    voting = list(by_source.values())
-    if not voting:
+    voting = [
+        s for s in by_source.values()
+        if s.source in VOTING_SOURCES and s.energy is not None
+    ]
+    panel_only = [
+        s for s in by_source.values() if s.source in PANEL_ONLY_SOURCES
+    ]
+    if not voting and not panel_only:
         return None
-    weights = {
-        s.source: SOURCES[s.source][0] * max(0.05, s.confidence)
-        for s in voting
-    }
-    total_weight = sum(weights.values())
-    energy = sum(s.energy * weights[s.source] for s in voting) / total_weight
-    confidence = (
-        sum(s.confidence * weights[s.source] for s in voting) / total_weight
-    )
-    energies = [s.energy for s in voting]
-    max_gap = max(energies) - min(energies) if len(energies) > 1 else 0.0
-    disagreement = max_gap > DISAGREE_GAP
-    if len(voting) > 1 and not disagreement:
-        # Corroboration never lowers confidence below the best source.
-        confidence = min(
-            0.95, max(confidence, max(s.confidence for s in voting)) + 0.03
+    if voting:
+        weights = {
+            s.source: SOURCES[s.source][0] * max(0.05, s.confidence)
+            for s in voting
+        }
+        total_weight = sum(weights.values())
+        energy: float | None = _clamp(
+            sum(float(s.energy) * weights[s.source] for s in voting)
+            / total_weight
         )
-    if disagreement:
-        confidence *= 0.75
+        confidence = (
+            sum(s.confidence * weights[s.source] for s in voting)
+            / total_weight
+        )
+        energies = [float(s.energy) for s in voting]
+        max_gap = max(energies) - min(energies) if len(energies) > 1 else 0.0
+        disagreement = max_gap > DISAGREE_GAP
+        if len(voting) > 1 and not disagreement:
+            # Corroboration never lowers confidence below the best source.
+            confidence = min(
+                0.95, max(confidence, max(s.confidence for s in voting)) + 0.03
+            )
+        if disagreement:
+            confidence *= 0.75
+        confidence = max(0.0, min(1.0, confidence))
+    else:
+        energy, confidence, max_gap, disagreement = None, 0.0, 0.0, False
     panel: dict[str, float] = {}
+    flags: list[str] = []
     recco = by_source.get("reccobeats")
     if recco is not None:
         for key in (
@@ -422,23 +575,80 @@ def fuse_sources(sources: Sequence[SourceFeature]) -> FusedFeatures | None:
         profile = _clean_profile(
             "apple_preview", by_source["apple_preview"].raw.get("profile"))
     local = by_source.get("local_file") or by_source.get("apple_preview")
-    if local is not None:
-        if "tempo" not in panel:
-            tempo = _num(local.raw.get("tempo_bpm"))
-            if tempo:
-                panel["tempo"] = tempo
-        if "loudness" not in panel:
-            loud = _num(local.raw.get("rms_dbfs"))
-            if loud is not None:
-                panel["loudness"] = loud
+    local_tempo = (
+        _num_in_range(local.raw.get("tempo_bpm"), 20, 300)
+        if local is not None else None
+    )
+    deezer = by_source.get("deezer")
+    deezer_bpm = (
+        _num_in_range(deezer.raw.get("bpm"), 40, 250)
+        if deezer is not None else None
+    )
+    deezer_gain = (
+        _num_in_range(deezer.raw.get("gain"), -40, 20)
+        if deezer is not None else None
+    )
+    if deezer is not None and deezer_bpm is None and deezer_gain is None:
+        # A deezer record with neither number is a miss, not panel
+        # data; it must not make the song read as covered.
+        panel_only = [s for s in panel_only if s.source != "deezer"]
+        deezer = None
+        if not voting:
+            return None
+    if deezer_bpm is not None:
+        panel["deezer_tempo_bpm"] = deezer_bpm
+    if deezer_gain is not None:
+        panel["deezer_gain_db"] = deezer_gain
+    # Tempo precedence: ReccoBeats > Deezer > preview/local estimate.
+    tempo_source = None
+    if "tempo" in panel:
+        tempo_source = "reccobeats"
+    elif deezer_bpm is not None:
+        panel["tempo"] = deezer_bpm
+        tempo_source = "deezer"
+    elif local_tempo:
+        panel["tempo"] = local_tempo
+        tempo_source = local.source if local is not None else None
+    if deezer_bpm is not None:
+        reference = None
+        reference_label = ""
+        if recco is not None and _num(recco.raw.get("tempo")):
+            reference = float(_num(recco.raw.get("tempo")))  # type: ignore[arg-type]
+            reference_label = "reccobeats"
+        elif local_tempo:
+            reference = local_tempo
+            reference_label = local.source if local is not None else "preview"
+        if reference is not None:
+            flag = _tempo_disagreement(deezer_bpm, reference, reference_label)
+            if flag is not None:
+                flags.append(flag)
+    if deezer_gain is not None and recco is not None:
+        recco_loudness = _num(recco.raw.get("loudness"))
+        # Comparable only because gain runs the same direction as
+        # ReccoBeats loudness (more negative = quieter); a gap over
+        # 4 dB means one of the two matched a different master.
+        if recco_loudness is not None and abs(deezer_gain - recco_loudness) > 4.0:
+            flags.append(
+                f"LOUDNESS DIVERGE deezer_gain_db {deezer_gain:.1f} vs "
+                f"reccobeats loudness {recco_loudness:.1f} db"
+            )
+    if deezer is not None and deezer.provenance.get("duration_verified") is False:
+        flags.append("deezer match duration-unverified")
+    if local is not None and "loudness" not in panel:
+        loud = _num(local.raw.get("rms_dbfs"))
+        if loud is not None:
+            panel["loudness"] = loud
     return FusedFeatures(
-        energy=_clamp(energy),
-        confidence=max(0.0, min(1.0, confidence)),
+        energy=energy,
+        confidence=confidence,
         sources=tuple(sorted(voting, key=lambda s: s.source)),
         disagreement=disagreement,
         max_gap=max_gap,
         panel=panel,
         profile=profile,
+        panel_sources=tuple(sorted(panel_only, key=lambda s: s.source)),
+        panel_flags=tuple(flags),
+        tempo_source=tempo_source,
     )
 
 
@@ -474,7 +684,10 @@ class FeatureStore:
             self._quarantine()
             return
         for pid, entry in entries.items():
-            if isinstance(entry, dict) and isinstance(entry.get("sources"), dict):
+            if isinstance(entry, dict) and (
+                isinstance(entry.get("sources"), dict)
+                or isinstance(entry.get("misses"), dict)
+            ):
                 self.entries[str(pid)] = entry
 
     def _quarantine(self) -> None:
@@ -485,8 +698,9 @@ class FeatureStore:
 
     def sources_for(self, track: Track) -> list[SourceFeature]:
         entry = self.entries.get(track.persistent_id) or {}
+        stored = entry.get("sources")
         out = []
-        for source, data in (entry.get("sources") or {}).items():
+        for source, data in (stored if isinstance(stored, dict) else {}).items():
             if isinstance(data, dict):
                 parsed = SourceFeature.from_dict(source, data)
                 if parsed is not None:
@@ -497,8 +711,65 @@ class FeatureStore:
         return fuse_sources(self.sources_for(track))
 
     def has_source(self, track: Track, source: str) -> bool:
+        # Parsed, not merely present: a stored deezer record with
+        # neither bpm nor gain is a miss and must not block a retry.
+        return any(s.source == source for s in self.sources_for(track))
+
+    def _entry_for(self, track: Track) -> dict:
+        entry = self.entries.get(track.persistent_id)
+        if not isinstance(entry, dict):
+            entry = {"artist": track.artist, "title": track.name,
+                     "sources": {}}
+            self.entries[track.persistent_id] = entry
+        if not isinstance(entry.get("sources"), dict):
+            entry["sources"] = {}
+        entry["artist"] = track.artist
+        entry["title"] = track.name
+        return entry
+
+    def put_miss(
+        self, track: Track, source: str, today: str,
+        retry_days: int = _DEEZER_MISS_RETRY_DAYS, reason: str = "",
+    ) -> str:
+        """Record that a source was checked and had nothing usable.
+
+        Returns the retry-after ISO date. A miss is only ever a
+        real answer from the source (no strict match, ambiguous
+        candidates, or bpm+gain both null); a LookupFailed network
+        or quota failure is never recorded here, so it retries on
+        the next run instead of being cached as "not there".
+        """
+        if source not in SOURCES:
+            raise ValueError(f"not a measured source: {source}")
+        try:
+            checked = date.fromisoformat(today)
+        except (TypeError, ValueError):
+            checked = date.today()
+        retry_after = (checked + timedelta(days=max(0, retry_days))).isoformat()
+        entry = self._entry_for(track)
+        misses = entry.get("misses")
+        if not isinstance(misses, dict):
+            misses = entry["misses"] = {}
+        misses[source] = {
+            "checked_at": checked.isoformat(),
+            "retry_after": retry_after,
+            "reason": reason,
+        }
+        return retry_after
+
+    def miss_active(self, track: Track, source: str, today: str) -> bool:
+        """True while a recorded miss for this source is still fresh."""
         entry = self.entries.get(track.persistent_id) or {}
-        return source in (entry.get("sources") or {})
+        misses = entry.get("misses")
+        record = misses.get(source) if isinstance(misses, dict) else None
+        if not isinstance(record, dict):
+            return False
+        try:
+            retry_after = date.fromisoformat(str(record.get("retry_after")))
+            checked = date.fromisoformat(today)
+        except (TypeError, ValueError):
+            return False
+        return checked < retry_after
 
     def put_source(
         self, track: Track, feature: SourceFeature, force: bool = False
@@ -511,14 +782,7 @@ class FeatureStore:
         """
         if feature.source not in SOURCES:
             raise ValueError(f"not a measured source: {feature.source}")
-        entry = self.entries.get(track.persistent_id)
-        if not isinstance(entry, dict) or not isinstance(
-                entry.get("sources"), dict):
-            entry = {"artist": track.artist, "title": track.name,
-                     "sources": {}}
-            self.entries[track.persistent_id] = entry
-        entry["artist"] = track.artist
-        entry["title"] = track.name
+        entry = self._entry_for(track)
         existing = entry["sources"].get(feature.source)
         if not isinstance(existing, dict):
             existing = {}
@@ -530,6 +794,11 @@ class FeatureStore:
         ):
             return False
         entry["sources"][feature.source] = feature.to_dict()
+        misses = entry.get("misses")
+        if isinstance(misses, dict):
+            misses.pop(feature.source, None)
+            if not misses:
+                entry.pop("misses", None)
         return True
 
     def save(self) -> None:
@@ -1172,6 +1441,423 @@ def fetch_previews(
             feature = None
         if feature is None:
             stats["failed"] += 1
+            continue
+        if store.put_source(track, feature, force=refresh):
+            stats["fetched"] += 1
+        else:
+            stats["skipped"] += 1
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Deezer panel source (explicit fetch only; panel-only, no energy vote)
+# ---------------------------------------------------------------------------
+
+_DEEZER_FEAT = re.compile(
+    r"\s*[\(\[](?:feat\.?|ft\.|featuring)\s[^\)\]]*[\)\]]", re.I
+)
+_DEEZER_JOIN = re.compile(
+    r"^\s*(?:,|&|x\s|feat\.?\s|ft\.\s|featuring\s|with\s)"
+)
+
+
+class LookupFailed(Exception):
+    """Network, quota or server trouble: NOT a miss, never cached."""
+
+
+def _deezer_norm(value: object) -> str | None:
+    """Casefolded, whitespace-collapsed text, or None for non-strings.
+
+    Punctuation is kept on purpose: this is the strict match, so
+    "Song (Live)" and "Song" stay different titles and version
+    markers must match exactly.
+    """
+    if not isinstance(value, str):
+        return None
+    folded = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(folded.split())
+
+
+def _deezer_title(value: object) -> str | None:
+    normalized = _deezer_norm(value)
+    if normalized is None:
+        return None
+    return " ".join(_DEEZER_FEAT.sub("", normalized).split())
+
+
+def _deezer_artist_matches(mine: str, theirs: object) -> bool:
+    mine_norm = _deezer_norm(mine)
+    theirs_norm = _deezer_norm(theirs)
+    if not mine_norm or not theirs_norm:
+        return False
+    # Deezer names the primary artist only: "A & B" may match "A",
+    # but only when a joiner follows the prefix ("Band" must not
+    # match "Bandcamp" or the reverse).
+    return mine_norm == theirs_norm or (
+        mine_norm.startswith(theirs_norm)
+        and bool(_DEEZER_JOIN.match(mine_norm[len(theirs_norm):]))
+    )
+
+
+def _deezer_id(value: object) -> int | None:
+    """A Deezer track id safe to put in a URL, or None.
+
+    Only int-like values pass (int, integral float, digit string);
+    anything else (path fragments, query strings, bools, null) is
+    refused before it can reach a URL.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 < value < 10**19 else None
+    if isinstance(value, float):
+        return (
+            int(value)
+            if 0 < value < 10**19 and value.is_integer() else None
+        )
+    if isinstance(value, str):
+        digits = value.strip()
+        if digits.isdigit() and len(digits) <= 19:
+            number = int(digits)
+            return number if number > 0 else None
+    return None
+
+
+def _deezer_get(
+    path: str, get: HttpGet, doze: Callable[[float], None]
+) -> dict:
+    """One Deezer API GET through the capped default_http_get path.
+
+    Paces at least _DEEZER_DELAY before every request, retries
+    quota (code 4) / busy (code 700) with backoff, treats code 800
+    (no such data) as an empty answer, and raises LookupFailed for
+    everything else that is not a usable answer. A LookupFailed is
+    never a miss and is never cached as one.
+    """
+    for attempt in range(3):
+        doze(_DEEZER_DELAY)
+        try:
+            status, body = get(
+                f"{DEEZER_BASE}{path}",
+                {"User-Agent": _USER_AGENT, "Accept": "application/json"},
+            )
+        except Exception as exc:
+            raise LookupFailed(str(exc)) from exc
+        if status != 200 or not isinstance(body, str):
+            raise LookupFailed(f"HTTP {status}")
+        try:
+            data = json.loads(body)
+        except ValueError as exc:
+            raise LookupFailed("unreadable Deezer response") from exc
+        if not isinstance(data, dict):
+            raise LookupFailed("unreadable Deezer response")
+        error = data.get("error")
+        if not error:
+            return data
+        code = error.get("code") if isinstance(error, dict) else None
+        if isinstance(code, str) and code.strip().isdigit():
+            code = int(code.strip())
+        if code == 800:  # no such data
+            return {}
+        if code not in (4, 700):  # 4 quota, 700 busy (sent with HTTP 200)
+            raise LookupFailed(f"Deezer error {code}")
+        doze(5.0 * (attempt + 1))
+    raise LookupFailed("Deezer quota or busy")
+
+
+def _deezer_candidates(
+    track: Track, results: Sequence[object]
+) -> list[dict]:
+    """All strict matches in one search result list.
+
+    Strict means: normalized title equal after stripping a
+    feat-parenthetical (version markers must match), artist exact
+    or prefix-plus-joiner, and duration within 3s when both lengths
+    are known. Non-string fields skip the item; they never crash.
+    A candidate whose duration cannot be checked is kept but
+    flagged duration_verified=False.
+    """
+    wanted_title = _deezer_title(track.name)
+    candidates: list[dict] = []
+    seen_ids: set[int] = set()
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        deezer_id = _deezer_id(item.get("id"))
+        if deezer_id is None or deezer_id in seen_ids:
+            continue
+        title = item.get("title")
+        if not wanted_title or _deezer_title(title) != wanted_title:
+            continue
+        artist_obj = item.get("artist")
+        artist = artist_obj.get("name") if isinstance(artist_obj, dict) else None
+        if not _deezer_artist_matches(track.artist, artist):
+            continue
+        duration = _num_in_range(item.get("duration"), 0.1, 36000)
+        if (
+            track.duration_seconds
+            and duration is not None
+            and abs(duration - track.duration_seconds) > 3.0
+        ):
+            continue
+        album_obj = item.get("album")
+        album = album_obj.get("title") if isinstance(album_obj, dict) else None
+        seen_ids.add(deezer_id)
+        candidates.append({
+            "deezer_id": deezer_id,
+            "title": title,
+            "artist": artist,
+            "album": album if isinstance(album, str) and album.strip() else None,
+            "duration": duration,
+            "duration_verified": bool(track.duration_seconds and duration),
+        })
+    return candidates
+
+
+def _deezer_materially_different(a: Mapping, b: Mapping) -> bool:
+    """True when two candidate records disagree enough that picking
+    either would be a guess: bpm more than 3% apart, or gain more
+    than 1 dB apart. A null against a value is missing data, not a
+    disagreement."""
+    bpm_a, bpm_b = a.get("bpm"), b.get("bpm")
+    if bpm_a is not None and bpm_b is not None:
+        if abs(bpm_a - bpm_b) / min(bpm_a, bpm_b) > 0.03:
+            return True
+    gain_a, gain_b = a.get("gain"), b.get("gain")
+    if gain_a is not None and gain_b is not None:
+        if abs(gain_a - gain_b) > 1.0:
+            return True
+    return False
+
+
+def deezer_lookup(
+    track: Track,
+    http_get: HttpGet | None = None,
+    sleep: Callable[[float], None] | None = None,
+    today: str | None = None,
+) -> tuple[SourceFeature | None, str]:
+    """Strict-match one track on Deezer. Returns (feature, reason).
+
+    Reason is "hit", "no_match", "ambiguous" (strict candidates
+    with materially different bpm/gain: refused rather than
+    guessed) or "empty" (matched, but bpm and gain both null,
+    which is a miss, not a hit). Raises LookupFailed on network,
+    quota or malformed-response trouble.
+    """
+    get = http_get or default_http_get
+    doze = sleep or time.sleep
+    artist_query = " ".join(track.artist.replace('"', " ").split())
+    name_query = " ".join(
+        _DEEZER_FEAT.sub("", track.name.replace('"', " ")).split()
+    )
+    queries = (
+        f'artist:"{artist_query}" track:"{name_query}"',
+        f"{artist_query} {name_query}",
+    )
+    candidates: list[dict] = []
+    query_used = queries[-1]
+    for query in queries:
+        data = _deezer_get(
+            f"/search?limit=10&q={urllib.parse.quote(query)}", get, doze
+        )
+        results = data.get("data", [])
+        if not isinstance(results, list):
+            raise LookupFailed("unreadable Deezer search results")
+        candidates = _deezer_candidates(track, results)
+        query_used = query
+        if candidates:
+            break
+    if not candidates:
+        return None, "no_match"
+    # Prefer an album match when the library album is known, then
+    # duration-verified candidates over unverified ones.
+    if track.album and track.album.strip():
+        wanted_album = normalize_name(track.album)
+        album_matches = [
+            c for c in candidates
+            if c["album"] and normalize_name(c["album"]) == wanted_album
+            and wanted_album
+        ]
+        if album_matches:
+            candidates = album_matches
+    verified = [c for c in candidates if c["duration_verified"]]
+    if verified:
+        candidates = verified
+    records: list[dict] = []
+    for candidate in candidates:
+        full = _deezer_get(f"/track/{candidate['deezer_id']}", get, doze)
+        # A full record naming a different title/artist is a
+        # different recording; non-string fields are a miss for
+        # this candidate, never a crash.
+        full_title = full.get("title")
+        if full_title is not None and (
+            _deezer_title(full_title) != _deezer_title(track.name)
+        ):
+            continue
+        full_artist_obj = full.get("artist")
+        full_artist = (
+            full_artist_obj.get("name")
+            if isinstance(full_artist_obj, dict) else None
+        )
+        if full_artist is not None and not _deezer_artist_matches(
+            track.artist, full_artist
+        ):
+            continue
+        album_obj = full.get("album")
+        album = album_obj.get("title") if isinstance(album_obj, dict) else None
+        isrc = full.get("isrc")
+        record = {
+            **candidate,
+            "bpm": _num_in_range(full.get("bpm"), 40, 250),
+            "gain": _num_in_range(full.get("gain"), -40, 20),
+            "isrc": isrc if isinstance(isrc, str) and isrc.strip() else None,
+            "album": (
+                album if isinstance(album, str) and album.strip()
+                else candidate["album"]
+            ),
+            "duration": (
+                _num_in_range(full.get("duration"), 0.1, 36000)
+                or candidate["duration"]
+            ),
+        }
+        if any(
+            _deezer_materially_different(record, other) for other in records
+        ):
+            return None, "ambiguous"
+        records.append(record)
+    usable = [r for r in records if r["bpm"] is not None or r["gain"] is not None]
+    if not usable:
+        return None, "empty" if records else "no_match"
+    # Candidates agree; prefer the most complete record, then the
+    # closest duration, then search order.
+    def preference(record: dict) -> tuple:
+        completeness = (record["bpm"] is not None) + (record["gain"] is not None)
+        duration_gap = (
+            abs(record["duration"] - track.duration_seconds)
+            if record["duration"] and track.duration_seconds else 9999.0
+        )
+        return (-completeness, duration_gap)
+
+    chosen = min(usable, key=preference)
+    verified_match = bool(chosen["duration_verified"])
+    feature = SourceFeature(
+        source="deezer",
+        energy=None,  # panel-only: no energy vote, ever
+        confidence=(
+            SOURCES["deezer"][1] if verified_match
+            else _DEEZER_UNVERIFIED_CONFIDENCE
+        ),
+        fetched_at=_today(today),
+        provenance={
+            "matched_title": chosen["title"],
+            "matched_artist": chosen["artist"],
+            "matched_album": chosen["album"],
+            "query": query_used,
+            "duration_verified": verified_match,
+        },
+        raw={
+            "bpm": chosen["bpm"],
+            "gain": chosen["gain"],
+            "deezer_id": chosen["deezer_id"],
+            "isrc": chosen["isrc"],
+            "album": chosen["album"],
+            "duration": chosen["duration"],
+        },
+    )
+    return feature, "hit"
+
+
+def fetch_deezer(
+    tracks: Sequence[Track],
+    store: FeatureStore,
+    http_get: HttpGet | None = None,
+    sleep: Callable[[float], None] | None = None,
+    limit: int | None = None,
+    refresh: bool = False,
+    today: str | None = None,
+    log: Callable[[str], None] | None = None,
+) -> dict[str, int]:
+    """Fetch Deezer bpm/gain panel data, explicit command only.
+
+    Favorites and most-played songs go first, so a --limit chunk
+    covers the songs Flow actually reaches. The limit caps
+    attempted lookups (not just successes). Cached hits and fresh
+    recorded misses are skipped unless refresh. A real miss (no
+    strict match, ambiguous candidates, or bpm+gain both null) is
+    recorded with a retry date; a LookupFailed is never recorded
+    and three failures in a row stop the run. Nothing here votes
+    on energy: see the module docstring.
+    """
+    get = http_get or default_http_get
+    doze = sleep or time.sleep
+    checked_on = _today(today)
+    stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
+             "no_match": 0, "skipped": 0, "ambiguous": 0,
+             "misses_recorded": 0}
+    unique: list[tuple[int, Track]] = []
+    seen: set[str] = set()
+    for index, track in enumerate(tracks):
+        if track.persistent_id in seen:
+            continue
+        seen.add(track.persistent_id)
+        unique.append((index, track))
+    ordered = [
+        track for _index, track in sorted(
+            unique,
+            key=lambda item: (
+                not item[1].favorited, -item[1].played_count, item[0]
+            ),
+        )
+    ]
+    attempted = 0
+    failures_in_a_row = 0
+    for position, track in enumerate(ordered):
+        stats["checked"] += 1
+        if not track.artist.strip() or not track.name.strip():
+            stats["skipped"] += 1
+            continue
+        if not refresh and (
+            store.has_source(track, "deezer")
+            or store.miss_active(track, "deezer", checked_on)
+        ):
+            stats["cached"] += 1
+            continue
+        if limit is not None and attempted >= limit:
+            stats["skipped"] += 1
+            continue
+        attempted += 1
+        try:
+            feature, reason = deezer_lookup(
+                track, http_get=get, sleep=doze, today=checked_on
+            )
+        except LookupFailed as exc:
+            stats["failed"] += 1
+            failures_in_a_row += 1
+            if log is not None:
+                log(
+                    f"deezer lookup failed for {track.artist} - "
+                    f"{track.name}: {exc}"
+                )
+            if failures_in_a_row >= 3:
+                stats["skipped"] += len(ordered) - position - 1
+                stats["checked"] += len(ordered) - position - 1
+                if log is not None:
+                    log("deezer fetch stopped after 3 failures in a row")
+                break
+            continue
+        failures_in_a_row = 0
+        if feature is None:
+            stats["no_match"] += 1
+            if reason == "ambiguous":
+                stats["ambiguous"] += 1
+                if log is not None:
+                    log(
+                        f"deezer match ambiguous for {track.artist} - "
+                        f"{track.name}: strict candidates disagree on "
+                        "bpm/gain, refused"
+                    )
+            store.put_miss(track, "deezer", checked_on, reason=reason)
+            stats["misses_recorded"] += 1
             continue
         if store.put_source(track, feature, force=refresh):
             stats["fetched"] += 1

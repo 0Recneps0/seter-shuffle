@@ -42,6 +42,12 @@ Design rules (same spirit as the rest of the core):
   is part of the tag signature, so a song retags when its measured
   data arrives or changes. Fetching is explicit (fetch-features);
   tagging only reads the cache and never touches the network.
+  Deezer panel data (2026-12-23) rides the same line as deezer
+  tempo / deezer_gain_db with its sign spelled out in the line
+  (more negative = quieter) and no energy vote; a Deezer-only song
+  reads "no measured energy (panel data only, no energy vote)".
+  The line is self-describing, so PROMPT_VERSION stays 4 and the
+  feature hash retags only songs whose panel actually changed.
 - BOUNDED. A per-run time budget and a consecutive-failure limit stop
   a stuck model from hanging the daily run; whatever was tagged so
   far is kept.
@@ -92,7 +98,10 @@ if TYPE_CHECKING:
 from .flow import MOODS, AiTag
 from .tracks import Track
 
-PROMPT_VERSION = 4  # v4 (2026-12-22): measured feature panel is
+PROMPT_VERSION = 4  # Deezer panel lines (2026-12-23) do not bump
+# this: the panel line spells out its own sign/no-vote meaning and
+# the feature hash retags affected songs. v4 (2026-12-22): measured
+# feature panel is
 # sent when cached (song_features.py) and the instructions anchor
 # energy to it. Bumping retires v3 tags so songs retag with the
 # measured data instead of keeping text-only guesses.

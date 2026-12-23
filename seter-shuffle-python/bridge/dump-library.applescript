@@ -53,6 +53,27 @@
 -- date-component ISO formatting. The Python core was tested here; this
 -- script was not, because this machine has no Music app or osascript.
 
+-- Per-song values are read through script properties ("item i of my x").
+-- Indexing a plain variable slows down badly as the list grows, which
+-- made big libraries keep the CPU busy far longer than needed.
+property cPID : {}
+property cName : {}
+property cArtist : {}
+property cAlbum : {}
+property cGenre : {}
+property cPlays : {}
+property cPlayed : {}
+property cAdded : {}
+property cBPM : {}
+property cDur : {}
+property cYear : {}
+property cSkips : {}
+property cRating : {}
+property cFav : {}
+property cDis : {}
+property cEn : {}
+property cOut : {}
+
 on run argv
 	if (count of argv) < 1 then
 		error "dump-library.applescript: missing output path argument" number 1
@@ -134,32 +155,48 @@ on run argv
 		set libEnabledFlags to my repeatValue(n, true)
 	end if
 
-	set outLines to {"{\"tracks\": ["}
+	set my cPID to libPIDs
+	set my cName to libNames
+	set my cArtist to libArtists
+	set my cAlbum to libAlbums
+	set my cGenre to libGenres
+	set my cPlays to libPlayCounts
+	set my cPlayed to libPlayDates
+	set my cAdded to libAddedDates
+	set my cBPM to libBPMs
+	set my cDur to libDurations
+	set my cYear to libYears
+	set my cSkips to libSkipCounts
+	set my cRating to libRatings
+	set my cFav to libFavFlags
+	set my cDis to libDislikeFlags
+	set my cEn to libEnabledFlags
+	set my cOut to {"{\"tracks\": ["}
 	repeat with i from 1 to n
-		set pidText to my jsonText(item i of libPIDs)
-		set nameText to my jsonText(my safeText(item i of libNames))
-		set artistText to my jsonText(my safeText(item i of libArtists))
-		set albumText to my jsonText(my safeText(item i of libAlbums))
-		set genreText to my jsonText(my safeText(item i of libGenres))
-		set bpmText to my jsonNumber(item i of libBPMs)
-		set yearText to my jsonNumber(item i of libYears)
-		set durText to my jsonDurationMs(item i of libDurations)
-		set pcText to my jsonInt(item i of libPlayCounts, 0)
-		set skText to my jsonInt(item i of libSkipCounts, 0)
-		set rtText to my jsonInt(item i of libRatings, 0)
-		set favText to my jsonBool(item i of libFavFlags, false)
-		set disText to my jsonBool(item i of libDislikeFlags, false)
-		set enText to my jsonBool(item i of libEnabledFlags, true)
-		set playedText to my jsonDate(item i of libPlayDates)
-		set addedText to my jsonDate(item i of libAddedDates)
+		set pidText to my jsonText(item i of my cPID)
+		set nameText to my jsonText(my safeText(item i of my cName))
+		set artistText to my jsonText(my safeText(item i of my cArtist))
+		set albumText to my jsonText(my safeText(item i of my cAlbum))
+		set genreText to my jsonText(my safeText(item i of my cGenre))
+		set bpmText to my jsonNumber(item i of my cBPM)
+		set yearText to my jsonNumber(item i of my cYear)
+		set durText to my jsonDurationMs(item i of my cDur)
+		set pcText to my jsonInt(item i of my cPlays, 0)
+		set skText to my jsonInt(item i of my cSkips, 0)
+		set rtText to my jsonInt(item i of my cRating, 0)
+		set favText to my jsonBool(item i of my cFav, false)
+		set disText to my jsonBool(item i of my cDis, false)
+		set enText to my jsonBool(item i of my cEn, true)
+		set playedText to my jsonDate(item i of my cPlayed)
+		set addedText to my jsonDate(item i of my cAdded)
 		set lineText to "  {\"persistent_id\": " & pidText & ", \"name\": " & nameText & ", \"artist\": " & artistText & ", \"album\": " & albumText & ", \"genre\": " & genreText & ", \"bpm\": " & bpmText & ", \"year\": " & yearText & ", \"duration_ms\": " & durText & ", \"played_count\": " & pcText & ", \"skipped_count\": " & skText & ", \"rating\": " & rtText & ", \"favorited\": " & favText & ", \"disliked\": " & disText & ", \"enabled\": " & enText & ", \"played_date\": " & playedText & ", \"date_added\": " & addedText & "}"
 		if i < n then set lineText to lineText & ","
-		set end of outLines to lineText
+		set end of my cOut to lineText
 	end repeat
-	set end of outLines to "]}"
+	set end of my cOut to "]}"
 
 	set AppleScript's text item delimiters to linefeed
-	set fileText to outLines as text
+	set fileText to (my cOut) as text
 	set AppleScript's text item delimiters to ""
 	-- Atomic write: temp file, then rename into place, so a failed
 	-- write can never leave a half-written dump at the output path.

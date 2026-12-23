@@ -44,6 +44,11 @@ passes fused measured features per track, the report also carries
 feature coverage by source, mean fused confidence, and the songs
 whose sources disagree, so the worklist is visible instead of
 averaged away. Without them the report is exactly as before.
+Deezer panel data (2026-12-23, panel-only, no energy vote) counts
+in coverage by source and in its own deezer_covered count, but a
+Deezer-only song has no fused energy, so mean fused confidence is
+averaged over energy-covered songs only and energy_covered says
+how many those are.
 Energy profiles ride along: full-file profiles count slow-start /
 late-peak songs with intro/peak examples (the EVIL J0RDAN shape),
 snippet profiles are counted separately and never presented as
@@ -297,21 +302,32 @@ def data_quality_report(
         full_profiles = snippet_profiles = 0
         confidence_sum = 0.0
         covered = 0
+        energy_covered = 0
+        deezer_covered = 0
         for track in tracks:
             fused = features.get(track.persistent_id)
             if fused is None:
                 continue
             covered += 1
-            confidence_sum += fused.confidence
+            if fused.energy is not None:
+                energy_covered += 1
+                confidence_sum += fused.confidence
             source_counts.update(s.source for s in fused.sources)
+            source_counts.update(s.source for s in fused.panel_sources)
+            if any(s.source == "deezer" for s in fused.panel_sources):
+                deezer_covered += 1
             if fused.disagreement:
                 disagreements.append({
                     "artist": track.artist, "title": track.name,
-                    "fused_energy": round(fused.energy, 1),
+                    "fused_energy": (
+                        round(fused.energy, 1)
+                        if fused.energy is not None else None
+                    ),
                     "confidence": round(fused.confidence, 2),
                     "max_gap": round(fused.max_gap, 1),
                     "sources": {
-                        s.source: round(s.energy, 1) for s in fused.sources
+                        s.source: round(s.energy, 1)
+                        for s in fused.sources if s.energy is not None
                     },
                 })
             profile = fused.profile
@@ -323,7 +339,10 @@ def data_quality_report(
                     if profile.get("slow_start") or profile.get("late_peak"):
                         profile_rows.append({
                             "artist": track.artist, "title": track.name,
-                            "fused_energy": round(fused.energy, 1),
+                            "fused_energy": (
+                                round(fused.energy, 1)
+                                if fused.energy is not None else None
+                            ),
                             "intro_energy": round(
                                 float(profile["intro_energy"]), 1),
                             "peak_energy": round(
@@ -342,9 +361,12 @@ def data_quality_report(
         profile_rows.sort(key=lambda row: -row["gap"])
         feature_report = {
             "covered": covered,
+            "energy_covered": energy_covered,
+            "deezer_covered": deezer_covered,
             "sources": dict(sorted(source_counts.items())),
             "mean_confidence": (
-                round(confidence_sum / covered, 3) if covered else 0.0
+                round(confidence_sum / energy_covered, 3)
+                if energy_covered else 0.0
             ),
             "disagreements": disagreements[: max(0, examples)],
             "disagreement_count": len(disagreements),
@@ -420,13 +442,23 @@ def format_data_quality(report: dict) -> list[str]:
             f"covered ({sources or 'no sources'}), mean fused confidence "
             f"{feature_report['mean_confidence']:.2f}, "
             f"{feature_report['disagreement_count']} source disagreements.")
+        if feature_report.get("deezer_covered"):
+            lines.append(
+                f"Deezer panel data: {feature_report['deezer_covered']}/"
+                f"{total} songs (bpm/gain only, no energy vote; "
+                f"{feature_report.get('energy_covered', 0)} songs have "
+                "a fused measured energy).")
         for row in feature_report["disagreements"]:
             votes = ", ".join(
                 f"{name} {value:.0f}"
                 for name, value in row["sources"].items())
+            fused_text = (
+                f"fused {row['fused_energy']:.0f} "
+                if row["fused_energy"] is not None else ""
+            )
             lines.append(
                 f"  DISAGREE {row['artist']} - {row['title']}: "
-                f"fused {row['fused_energy']:.0f} ({votes})")
+                f"{fused_text}({votes})")
         if feature_report.get("full_profiles") or feature_report.get(
             "snippet_profiles"
         ):
@@ -449,6 +481,10 @@ def format_data_quality(report: dict) -> list[str]:
                     f"peak {row['peak_energy']:.0f} at "
                     f"{peak_at // 60}:{peak_at % 60:02d}, "
                     f"outro {row['outro_energy']:.0f}, "
-                    f"fused {row['fused_energy']:.0f} ({flags})")
+                    + (
+                        f"fused {row['fused_energy']:.0f} "
+                        if row["fused_energy"] is not None else ""
+                    )
+                    + f"({flags})")
     lines.append("Nothing was changed.")
     return lines
