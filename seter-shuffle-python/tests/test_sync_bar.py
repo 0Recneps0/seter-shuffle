@@ -122,7 +122,8 @@ class SyncBarWiringTests(unittest.TestCase):
         self.json_file.write_text(js(total=50))
         result = self._run_sync_status({"SYNC_STUB_JSON": str(self.json_file)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("library fully synced", result.stdout)
+        self.assertIn("upload queue empty", result.stdout)
+        self.assertNotIn("fully synced", result.stdout)
         self.assertIn("sync-status done", self.run_log())
 
     def test_sync_status_pending_still_exits_zero(self):
@@ -152,7 +153,8 @@ class SyncBarWiringTests(unittest.TestCase):
         (lock / "what").write_text("another run", encoding="utf-8")
         result = self._run_sync_status({"SYNC_STUB_JSON": str(self.json_file)})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("library fully synced", result.stdout)
+        self.assertIn("upload queue empty", result.stdout)
+        self.assertNotIn("fully synced", result.stdout)
         self.assertTrue(lock.exists())  # the lock was never touched
 
     def test_menu_choice_11_runs_sync_status(self):
@@ -162,7 +164,8 @@ class SyncBarWiringTests(unittest.TestCase):
         result = _run(self.install / "run.sh", ["menu"], env, stdin="11\n0\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("11) Check iCloud sync status", result.stdout)
-        self.assertIn("library fully synced", result.stdout)
+        self.assertIn("upload queue empty", result.stdout)
+        self.assertNotIn("fully synced", result.stdout)
 
     def test_command_is_listed_in_usage(self):
         self.assertIn("sync-status", RUN_TEXT)
@@ -179,8 +182,9 @@ class SyncBarWiringTests(unittest.TestCase):
         # stop the run), and every outcome is logged, not fatal.
         self.assertIn('sync_bar_status=0', daily[done:notified])
         self.assertNotIn('step "sync', daily[done:notified])
-        self.assertIn('log "sync bar: library fully synced', daily[done:notified])
-        self.assertIn('notify "SeTeR Shuffle: library fully synced', daily[done:notified])
+        self.assertIn('log "sync bar: upload queue empty', daily[done:notified])
+        self.assertIn('notify "SeTeR Shuffle: upload queue empty', daily[done:notified])
+        self.assertNotIn('safe to use your phone"', daily[done:notified])
 
     def test_sync_bar_respects_opt_out(self):
         self.assertIn('SETER_NO_SYNC_BAR', RUN_TEXT)

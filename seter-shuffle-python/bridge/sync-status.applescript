@@ -15,12 +15,14 @@
 --    be counted twice or skipped by a mid-read change. Only counts
 --    are printed, never track names or IDs, so no library content
 --    leaves Music in the output.
---  * The enum values are compared, never stringified: `waiting`
---    and `uploading` are counted as pending, `unknown` is counted
---    separately, and every other definite state (matched,
---    uploaded, purchased, ineligible, removed, duplicate, error)
---    counts as synced. If the bulk read itself fails, the script
---    errors out instead of printing a made-up zero.
+--  * Cloud status is compared as a string (fixed 2026-12-22 on
+--    Spencer's Mac: a reserved `st` variable and undefined enum
+--    names broke the first version; `(contents of oneStatus) as
+--    string` is the form verified live that day). `waiting` and
+--    `uploading` count as pending, `unknown` separately, and every
+--    other definite state counts as not pending. If the bulk read
+--    itself fails, the script errors out instead of printing a
+--    made-up zero.
 --
 -- Usage:
 --   osascript sync-status.applescript [playlist-name]
@@ -42,18 +44,18 @@
 -- from. The caller treats false as "skip the sync bar", never
 -- as "synced".
 --
--- Why this is the signal: Music exposes no "sync in progress"
--- flag to scripting, so the pending count (tracks still waiting
--- to upload or uploading) is the measurable part of "is the
--- library synced". Playlist-order sync has no direct signal, so
--- the caller also waits one short settle window after the
--- pending count hits zero before it calls the library synced.
+-- Why this is the signal, and its limit: Music exposes no "sync
+-- in progress" flag to scripting, so the pending count (tracks
+-- still waiting to upload or uploading) is the only measurable
+-- part. Playlist-order sync has NO direct signal: on 2026-12-22
+-- the queue read empty while Spencer's phone still showed the
+-- old order. Callers must report "upload queue empty" only,
+-- never "fully synced / safe to use your phone", and name the
+-- phone playlist-top check as the proof order landed.
 --
--- UNVERIFIED ON A MAC (see BRIDGE-SAFETY.md): the `cloud status`
--- enum values and the bulk read of them. The Python polling and
--- progress-bar logic was tested here against canned JSON; this
--- script was not, because this machine has no Music app or
--- osascript.
+-- VERIFIED ON SPENCER'S MAC 2026-12-22 (string-compare form,
+-- bulk read, counts). The Python polling logic is tested here
+-- against canned JSON.
 
 on run argv
 	set playlistName to ""
@@ -81,12 +83,13 @@ on run argv
 		set waitingCount to 0
 		set uploadingCount to 0
 		set unknownCount to 0
-		repeat with st in libStatus
-			if st is waiting then
+		repeat with oneStatus in libStatus
+			set statusText to (contents of oneStatus) as string
+			if statusText is "waiting" then
 				set waitingCount to waitingCount + 1
-			else if st is uploading then
+			else if statusText is "uploading" then
 				set uploadingCount to uploadingCount + 1
-			else if st is unknown then
+			else if statusText is "unknown" then
 				set unknownCount to unknownCount + 1
 			end if
 		end repeat

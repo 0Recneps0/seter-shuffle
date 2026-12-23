@@ -32,6 +32,9 @@ Commands:
                        touches a playlist; --limit caps the fetch.
   audit                Tag-coverage audit of a library dump (changes
                        nothing; tells a real BPM gap from a dump bug)
+  data-quality         Per-song data confidence, subgenre/marker
+                       coverage, before/after energy examples
+                       (changes nothing)
   record-history       Append picked IDs to a Rediscover history file
                        (the runner calls this only after a successful
                        apply, so a failed apply never burns cooldown)
@@ -96,6 +99,8 @@ from .ai_tags import (
 from .audit import audit_library, format_audit
 from .flow import (
     FLOW_SHAPES,
+    flow_energy,
+    genre_group,
     flow_arc_chart,
     flow_arc_summary,
     flow_runtime_summary,
@@ -114,6 +119,7 @@ from .rediscover import (
 )
 from .runtime import runtime_summary
 from .settings import Settings
+from .song_data import data_quality_report, format_data_quality
 from .shuffle import shuffle_summary, shuffle_tracks
 from .song_overviews import OverviewStore, fetch_missing_overviews
 from .tracks import Track, dump_now, load_library, split_duplicates
@@ -497,6 +503,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-genres", type=int, default=20)
 
     p = sub.add_parser(
+        "data-quality",
+        help="per-song data confidence + subgenre/marker coverage "
+        "(changes nothing)",
+    )
+    p.add_argument("--library", required=True, help="library JSON dump")
+    p.add_argument("--out", default=None, help="write report JSON here")
+    p.add_argument("--examples", type=int, default=10,
+                   help="before/after examples to show (default 10)")
+
+    p = sub.add_parser(
         "validate-order",
         help="safety gate: validate an order file before any bridge write",
     )
@@ -625,6 +641,22 @@ def _run(args: argparse.Namespace) -> int:
                 json.dumps(report, indent=2) + "\n", encoding="utf-8"
             )
         for line in format_audit(report, top_genres=args.top_genres):
+            print(line)
+        return 0
+
+    if args.command == "data-quality":
+        tracks = load_library(args.library)
+        report = data_quality_report(
+            tracks,
+            known_genre=lambda t: genre_group(t.genre) != 7,
+            energy=lambda t: flow_energy(t, now=dump_now()),
+            examples=args.examples,
+        )
+        if args.out is not None:
+            Path(args.out).write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8"
+            )
+        for line in format_data_quality(report):
             print(line)
         return 0
 

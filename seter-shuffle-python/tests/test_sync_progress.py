@@ -4,7 +4,8 @@ After the daily run applies new playlist orders on the Mac, iCloud
 Music Library still has to carry them to the phone and the web, and
 opening Music on the phone meanwhile can duplicate songs. The daily
 run now ends with a progress bar that polls the sync-status bridge
-and only then says the library is fully synced and safe to use.
+and only then reports the upload queue empty (never fully
+synced / safe for the phone: order propagation is unmeasurable).
 
 No test touches Music or osascript: the bridge is a fake runner, the
 poll loop takes a scripted query function plus a fake clock/sleep,
@@ -254,7 +255,9 @@ class WaitTests(unittest.TestCase):
             [st(total=100)], poll_seconds=10, timeout_seconds=900, settle_seconds=90
         )
         self.assertEqual(result.outcome, SyncOutcome.SYNCED)
-        self.assertIn("library fully synced, safe to use your phone", result.message)
+        self.assertIn("upload queue empty", result.message)
+        self.assertNotIn("fully synced", result.message)
+        self.assertNotIn("safe to use your phone", result.message)
         # Settle waited in poll-sized chunks: 9 sleeps of 10s.
         self.assertEqual(clock.sleeps, [10.0] * 9)
         self.assertEqual(query.calls, 10)
@@ -275,7 +278,9 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(result.outcome, SyncOutcome.SYNCED)
         self.assertIn("4 tracks waiting", text)
         self.assertIn("2 tracks waiting", text)
-        self.assertIn("library fully synced, safe to use your phone", result.message)
+        self.assertIn("upload queue empty", result.message)
+        self.assertNotIn("fully synced", result.message)
+        self.assertNotIn("safe to use your phone", result.message)
         # The bar never declared sync while tracks were waiting:
         # it polled at least once per shrinking step.
         self.assertGreaterEqual(query.calls, 3)
@@ -286,7 +291,9 @@ class WaitTests(unittest.TestCase):
             poll_seconds=10, timeout_seconds=900, settle_seconds=30,
         )
         self.assertEqual(result.outcome, SyncOutcome.SYNCED)
-        self.assertIn("library fully synced, safe to use your phone", result.message)
+        self.assertIn("upload queue empty", result.message)
+        self.assertNotIn("fully synced", result.message)
+        self.assertNotIn("safe to use your phone", result.message)
 
     def test_stuck_pending_times_out_partial(self):
         result, _, clock, _ = run_wait(
@@ -379,7 +386,8 @@ class OneShotTests(unittest.TestCase):
     def test_synced(self):
         code, line = one_shot_status(lambda: st(total=50))
         self.assertEqual(code, 0)
-        self.assertIn("fully synced", line)
+        self.assertIn("upload queue empty", line)
+        self.assertNotIn("fully synced", line)
 
     def test_pending(self):
         code, line = one_shot_status(lambda: st(total=50, waiting=3))
@@ -441,7 +449,7 @@ class MainTests(unittest.TestCase):
         self.json_file.write_text(js(total=50))
         proc = self._run_module(["--once"], {"SYNC_STUB_JSON": str(self.json_file)})
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("fully synced", proc.stdout)
+        self.assertIn("upload queue empty", proc.stdout)
 
     def test_once_pending(self):
         self._stub(OSASCRIPT_STUB)
@@ -465,7 +473,8 @@ class MainTests(unittest.TestCase):
             {"SYNC_STUB_JSON": str(self.json_file)},
         )
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("library fully synced, safe to use your phone", proc.stdout)
+        self.assertIn("upload queue empty", proc.stdout)
+        self.assertNotIn("safe to use your phone", proc.stdout)
 
     def test_missing_bridge_file(self):
         self._stub(OSASCRIPT_STUB)

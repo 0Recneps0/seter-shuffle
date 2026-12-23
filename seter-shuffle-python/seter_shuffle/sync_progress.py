@@ -4,7 +4,12 @@ After the daily run applies new playlist orders on the Mac, iCloud
 Music Library still has to carry them to the phone and the web.
 While that sync is in flight, opening Music on the phone can
 duplicate songs, so the daily run ends with a progress bar that
-watches the sync and only then says it is safe to use the phone.
+watches the upload queue. It must never claim the library is
+fully synced or safe for the phone from upload counts alone
+(2026-12-22: queue empty, phone still showed the old playlist
+order): playlist-order propagation has no signal Music exposes,
+so the final line says only what was measured and names the
+phone check that actually proves order landed.
 
 What the bar measures: the AppleScript bridge
 (bridge/sync-status.applescript) bulk-reads the `cloud status` of
@@ -13,8 +18,8 @@ to upload or uploading. That count is the only sync signal Music
 exposes to scripting: playlist-order sync itself has no direct
 signal, so once the pending count hits zero the bar waits one
 short settle window (default 90s, still polling, so a count that
-climbs again resumes the bar) before declaring the library
-synced. The bar never invents progress: it prints measured
+climbs again resumes the bar) before reporting the queue empty.
+That is all it can honestly report. The bar never invents progress: it prints measured
 counts, and when the bridge cannot answer it says so in one plain
 line instead of drawing a bar.
 
@@ -240,7 +245,7 @@ def wait_for_sync(
     if status.total == 0:
         return SyncResult(
             SyncOutcome.SYNCED, status,
-            "library is empty, nothing to sync — safe to use your phone.",
+            "library is empty, nothing to sync.",
             polls=polls, elapsed_seconds=clock_fn() - start,
         )
     last = status
@@ -262,16 +267,20 @@ def wait_for_sync(
                     _emit(stream, line, tty)
                     return SyncResult(
                         SyncOutcome.SYNCED, last,
-                        f"library fully synced, safe to use your phone — "
-                        f"{last.total}/{last.total} tracks, none waiting to upload.",
+                        f"upload queue empty: {last.total}/{last.total} tracks, "
+                        f"none waiting to upload. Playlist order on your "
+                        f"phone cannot be measured from here; check the top "
+                        f"of the playlist on your phone to confirm the new "
+                        f"order landed before trusting it.",
                         polls=polls, elapsed_seconds=clock_fn() - start,
                     )
                 if now >= deadline:
                     return SyncResult(
                         SyncOutcome.SYNCED, last,
-                        "library fully synced, safe to use your phone — no "
-                        "tracks waiting to upload (settle window cut short "
-                        "by the time cap).",
+                        "upload queue empty: no tracks waiting to upload "
+                        "(settle window cut short by the time cap). "
+                        "Playlist order on your phone cannot be measured "
+                        "from here; check the playlist top on your phone.",
                         polls=polls, elapsed_seconds=clock_fn() - start,
                     )
                 wait = min(poll_seconds, settle_until - now, deadline - now)
@@ -281,9 +290,10 @@ def wait_for_sync(
                 except SyncQueryError:
                     return SyncResult(
                         SyncOutcome.SYNCED, last,
-                        "library fully synced, safe to use your phone — no "
-                        "tracks were waiting at the last check (lost contact "
-                        "with Music during the settle window).",
+                        "upload queue was empty at the last check (lost "
+                        "contact with Music during the settle window). "
+                        "Playlist order on your phone cannot be measured "
+                        "from here; check the playlist top on your phone.",
                         polls=polls, elapsed_seconds=clock_fn() - start,
                     )
                 polls += 1
@@ -347,7 +357,9 @@ def one_shot_status(query_fn: Callable[[], SyncStatus]) -> tuple[int, str]:
         return 0, "library is empty, nothing to sync."
     if status.pending == 0:
         return 0, (
-            f"library fully synced ({status.total} tracks, none waiting to upload)."
+            f"upload queue empty ({status.total} tracks, none waiting "
+            f"to upload). Playlist order on your phone cannot be "
+            f"measured from here; check the playlist top on your phone."
         )
     return 1, (
         f"iCloud sync: {status.pending} track(s) waiting to upload "
@@ -372,9 +384,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Watch iCloud Music Library sync until the library is "
-        "fully synced (or the time cap), then say it is safe to use "
-        "the phone. Read-only: it never touches a playlist."
+        description="Watch the iCloud Music Library upload queue until "
+        "nothing is waiting to upload (or the time cap). Playlist "
+        "order on the phone cannot be measured from here. "
+        "Read-only: it never touches a playlist."
     )
     parser.add_argument("--bridge", default=None, help="path to sync-status.applescript")
     parser.add_argument("--playlist", default=None, help="check one playlist, not the library")

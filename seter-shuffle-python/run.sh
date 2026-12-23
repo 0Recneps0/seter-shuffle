@@ -1201,8 +1201,11 @@ daily_selfheal() {
 # opening Music on the phone meanwhile can duplicate songs. The
 # bar polls the sync-status bridge (cloud status counts, the only
 # sync signal Music exposes to scripting) and prints a live
-# progress bar until the library is fully synced, ending with
-# "library fully synced, safe to use your phone". It is read-only
+# progress bar until the upload queue is empty. It never claims
+# "fully synced / safe to use your phone": playlist-order
+# propagation has no measurable signal (2026-12-22: queue empty,
+# phone still on the old order), so the final line names the
+# phone playlist-top check instead. It is read-only
 # and can never break the daily run: the caller guards the call,
 # and every outcome (synced, partial, skipped, unavailable) is a
 # plain status, never fatal. Exit codes: 0 synced, 1 still
@@ -1232,9 +1235,9 @@ else
   CMD="${1:-}"
 fi
 case "$CMD" in
-  audit|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
+  audit|data-quality|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
   *)
-    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|data-quality|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -1302,7 +1305,7 @@ acquire_lock() {
 # itself below: a dry run must skip the lock, and a refusal must
 # say DAILY SKIPPED, which the generic refusal cannot.
 case "$CMD" in
-  audit|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
+  audit|data-quality|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|options-page|options-state|options-set|sync-status) ;;
   *)
     if ! acquire_lock "run.sh $CMD"; then
       echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
@@ -1837,19 +1840,20 @@ if [ "$CMD" = "daily" ]; then
   # to 15 min) would refuse a manual run started during the wait.
   # The bar can never break the daily run: its call is guarded,
   # and any outcome is logged, not fatal. A second notification
-  # goes out only when the library is fully synced, which is the
-  # "safe to use your phone" signal.
+  # goes out only when the upload queue reads empty. That is not
+  # proof playlist order reached the phone (no such signal), so
+  # the wording says queue empty and to check the phone.
   release_lock
   sync_bar_status=0
   sync_bar || sync_bar_status=$?
   case "$sync_bar_status" in
-    0) log "sync bar: library fully synced, safe to use your phone" ;;
+    0) log "sync bar: upload queue empty; playlist order on phone not measurable from here, check playlist top on phone" ;;
     1) log "sync bar: sync still in progress after the wait; check with ./run.sh sync-status" ;;
     2) log "sync bar: skipped (iCloud Music Library looks off)" ;;
     *) log "sync bar: unavailable (could not read sync status)" ;;
   esac
   if [ "$sync_bar_status" = "0" ]; then
-    notify "SeTeR Shuffle: library fully synced, safe to use your phone"
+    notify "SeTeR Shuffle: upload queue empty; check playlist top on your phone for the new order"
   fi
   notify "SeTeR Shuffle daily run done for $PLAYLIST"
   exit 0
@@ -3932,6 +3936,11 @@ case "$CMD" in
     log "audit (no Music changes)"
     step "audit" "$PY" -m seter_shuffle.cli audit --library "$DUMP" || exit 1
     log "audit done; nothing was applied"
+    ;;
+  data-quality)
+    log "data-quality (no Music changes)"
+    step "data-quality" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" || exit 1
+    log "data-quality done; nothing was applied"
     ;;
   fetch-overviews)
     # Read-only for Music (writes only song-overviews/*.txt in the

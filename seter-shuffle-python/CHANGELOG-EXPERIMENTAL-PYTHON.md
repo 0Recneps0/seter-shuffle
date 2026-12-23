@@ -7,6 +7,60 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-22 — EXPERIMENTAL: better song data + honest sync wording (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-21.1 (Rediscover pick reasons). Spencer's
+2026-12-22 direction: focus on better per-song data, current
+data is weak, plus ship the sync-status fix and honest wording.
+
+What changed:
+- New `seter_shuffle/song_data.py`: subgenre prior from the raw
+  genre string (ordered map, nudges are deltas from the genre
+  group nudge so ambient/worship/reggaeton are not
+  double-counted; trap/drill/phonk previously matched no group),
+  version markers from parentheticals and " - " suffixes only
+  (acoustic -12, live +4, remix +8, sped up +10, slowed -10,
+  interlude/skit -8, demo -4; explicit/clean recorded, nudge 0;
+  remastered deliberately nothing; bare title words like "Live
+  Your Life" are not markers), capped total nudge -15..+15.
+- Flow's missing-BPM fallback adds the nudge; BPM-present path
+  untouched (measured tempo outranks text prior, legacy formula
+  byte-for-byte). No subgenre/marker = score exactly as before.
+  Before/after: studio cut 57 -> acoustic 45; trap live 57 -> 66.
+- New `data-quality` command (CLI + `./run.sh data-quality`,
+  changes nothing): mean/banded per-song data confidence
+  (coverage: BPM 35, known genre 20, subgenre 10, year 10,
+  album 10, duration 15; missing pieces named; not an accuracy
+  claim), subgenre/marker/explicit-clean coverage, nudged count,
+  largest before/after examples. This is the worklist for the
+  next data source (local audio analysis / overviews).
+- Sync honesty (Dec 22 incident: upload queue empty, phone
+  still showed old order): `bridge/sync-status.applescript`
+  ships the string-compare form verified on Spencer's Mac Dec 22
+  (reserved `st` variable, undefined enum names fixed; header
+  updated from unverified to verified with the order-propagation
+  limit stated). `sync_progress.py`, run.sh log/notify, and docs
+  say "upload queue empty" + check playlist top on phone, never
+  "library fully synced / safe to use your phone" from upload
+  counts alone. Exit codes unchanged (0 = queue empty).
+- Tests: 1035 pass (1023 baseline + 12 new in
+  tests/test_song_data.py: marker parsing incl. bare-title and
+  remaster negatives, cap, subgenre, BPM-path invariance,
+  confidence, report + CLI; sync tests updated to assert the
+  honest wording and forbid the old claim; run.sh command-list
+  pins updated for data-quality).
+- Known limits: subgenre/marker priors are text priors, not
+  measurements; confidence is coverage, not accuracy; markers
+  in odd placements (mid-title, feat. segments) are missed on
+  purpose rather than guessed. No new network source or API key
+  in this build; local audio analysis is the next step and needs
+  Mac-side file access design. Bridge change is the Dec 22
+  Mac-verified sync-status form; data-quality run.sh wiring is
+  untested on a Mac. Mac spot check: `./run.sh data-quality`
+  and `./run.sh sync-status`.
+
 ## 2026-12-21 — EXPERIMENTAL: Rediscover picks explain themselves (not a stable release)
 
 Experimental only, prerelease if published, never auto-installed,

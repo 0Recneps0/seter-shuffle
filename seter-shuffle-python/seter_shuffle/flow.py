@@ -199,6 +199,17 @@ Songs that DO have BPM score exactly as in the AppleScript build.
   with no durations at all, the walk is the old count-based one
   exactly. The preview also prints the set's runtime when the
   ordered songs carry enough durations to estimate it honestly.
+- SONG DATA NUDGE (2026-12-22 experimental, better-data direction):
+  the fallback also adds song_data.data_nudge: a capped (-15..+15)
+  subgenre prior from the raw genre string ("trap", "indie rock",
+  "shoegaze" no longer score as their whole group) plus version
+  markers read only from parentheticals and " - " suffixes
+  ("(Acoustic)" -12, "(Live)" +4, remix +8, sped up +10, slowed
+  -10, interlude -8), so an acoustic cut no longer scores like the
+  studio version. No marker and no known subgenre scores exactly
+  as before; the BPM-present path is untouched (a measured tempo
+  outranks a text prior). `data-quality` reports coverage,
+  confidence, and before/after examples for a dump.
 - POOL: when more songs are eligible than `flow_pool_max`, the pool
   is drawn stratified by energy (see `draw_flow_pool`), not uniform
   random: a uniform draw over a library where hot or cold songs are
@@ -230,6 +241,7 @@ from .runtime import runtime_summary
 from .runtime import usable_duration as _usable_duration
 from .runtime import usable_durations as _usable_durations
 from .settings import Settings
+from .song_data import data_nudge
 from .tracks import Track, dump_now
 
 
@@ -501,6 +513,7 @@ def flow_energy(track: Track, now: datetime | None = None) -> int:
     if track.favorited:
         energy += 5
     energy += _skip_nudge(track)
+    energy += data_nudge(track)
     energy += _year_band(track.year)
     energy += _recency_nudge(track, now)
     return max(5, min(100, energy))

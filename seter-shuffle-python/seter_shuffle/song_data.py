@@ -1,0 +1,328 @@
+"""Per-song data quality: subgenre, version markers, confidence.
+
+Spencer's 2026-12-22 direction: the song data behind Flow is weak.
+AI tags guess energy/mood from title/artist/genre/year/BPM text,
+BPM is usually missing, and the raw genre string is collapsed to
+one of eleven groups. Two real signals already sitting in every
+library dump were being thrown away:
+
+- SUBGENRE. Apple catalog genres are finer than the eleven groups
+  ("Alternative Rap", "Contemporary R&B", "Indie Rock" all collapse
+  into a group with a single nudge). A small ordered map of known
+  subgenre substrings gives each a modest energy prior and names
+  it, so the prior is inspectable instead of hidden in a group.
+- VERSION MARKERS. "(Acoustic)", "(Live)", "- Remix", "Sped Up",
+  "(Interlude)" in a title or album say how THIS recording differs
+  from the plain song, and they were ignored entirely: an acoustic
+  version scored exactly like the studio cut. Markers are only
+  read from parenthetical/bracketed text or a " - ..." suffix, so
+  a song merely titled "Live Your Life" is not a live recording,
+  and "Remastered" deliberately changes nothing (same recording,
+  new master is not a vibe change).
+
+Both feed one capped nudge (`data_nudge`, -15..+15) that Flow's
+missing-BPM fallback adds. The BPM-present path is untouched: a
+measured tempo outranks a text prior, and that path stays
+byte-for-byte the legacy formula. Nothing here overwrites a field:
+the nudge is derived at scoring time, the dump is never edited,
+and a track with no subgenre match and no marker scores exactly
+as before.
+
+CONFIDENCE. `data_confidence` scores how much Flow actually knows
+about a song (0..100) from fields present in the dump, with the
+missing pieces named. It is a coverage score, not an accuracy
+claim: a song can score high and still be mis-tagged, but a song
+scoring low is one Flow is mostly guessing about, which is the
+list better data sources (local audio analysis, overviews) should
+work through first. `data_quality_report` aggregates coverage,
+confidence bands, marker/subgenre counts, and before/after
+examples (energy without the nudge vs with it) for a whole dump.
+The `data-quality` CLI command prints it; nothing is changed.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+from .tracks import Track
+
+# Ordered: first match wins, so specific subgenres sit above the
+# broader ones they contain ("lo-fi hip-hop" before "hip-hop"
+# would matter if hip-hop had an entry; it does not, because the
+# group nudge already covers plain genre names. Only subgenres
+# whose energy clearly differs from their group's average belong
+# here, and every nudge is small: this is a prior, not a tempo.)
+_SUBGENRES: tuple[tuple[str, int], ...] = (
+    # Nudges are DELTAS from the genre-group nudge flow.py already
+    # applies, not absolute energies: shoegaze sits in the rock
+    # group (+8) but reads far calmer, so -8; trap matches no
+    # group at all (0), so its +5 is the whole prior. Subgenres
+    # the group already prices correctly (ambient, worship,
+    # reggaeton, punk) are deliberately absent: listing them
+    # would double-count.
+    ("shoegaze", -8), ("dream pop", -6), ("slowcore", -10),
+    ("new age", -8), ("meditation", -10),
+    ("neo-soul", -3), ("contemporary r&b", -4), ("quiet storm", -6),
+    ("indie folk", -4), ("singer-songwriter", -5), ("acoustic", -8),
+    ("jazz rap", -4), ("cloud rap", -3), ("emo rap", -2),
+    ("boom bap", 2), ("trap", 5), ("drill", 6), ("phonk", 7),
+    ("crunk", 3), ("hyphy", 3), ("bounce", 3),
+    ("hyperpop", 4), ("synth-pop", 3), ("synthpop", 3),
+    ("dance-pop", 2), ("teen pop", 2), ("k-pop", 2), ("j-pop", 2),
+    ("metalcore", 4), ("death metal", 5), ("black metal", 4),
+    ("thrash", 5), ("hardcore", 5), ("emo", 2),
+    ("indie rock", -4), ("hard rock", 2),
+    ("soft rock", -8), ("yacht rock", -8),
+    ("dubstep", 4), ("drum & bass", 4), ("drum and bass", 4),
+    ("techno", 3), ("trance", 3), ("house", 2), ("hardstyle", 6),
+    ("downtempo", -7), ("trip-hop", -5), ("trip hop", -5),
+    ("smooth jazz", -4), ("bebop", 4), ("swing", 4),
+    ("bluegrass", 5), ("outlaw country", 3),
+    ("dembow", 6), ("amapiano", 2),
+    ("hymn", -6), ("film score", -2),
+)
+
+# Version markers: (label, nudge). Searched only inside
+# parenthetical/bracketed segments and " - " suffixes of the
+# title, plus parentheticals in the album (a live album marks
+# every track on it). Order matters only for the label list;
+# nudges stack but the total is capped in data_nudge.
+_MARKERS: tuple[tuple[str, int, tuple[str, ...]], ...] = (
+    ("sped up", 10, ("sped up", "sped-up")),
+    ("slowed", -10, ("slowed", "slowed + reverb", "slowed and reverb")),
+    ("acoustic", -12, ("acoustic", "unplugged", "piano version",
+                       "stripped", "orchestral version")),
+    ("instrumental", -6, ("instrumental", "karaoke")),
+    ("remix", 8, ("remix", "club mix", "dance mix", "extended mix")),
+    ("live", 4, ("live", "live at", "live from", "live version",
+                 "live recording")),
+    ("interlude", -8, ("interlude", "skit", "intro", "outro")),
+    ("demo", -4, ("demo", "rough mix", "voice memo")),
+    ("explicit", 0, ("explicit",)),
+    ("clean", 0, ("clean", "radio edit", "edited")),
+)
+
+_PAREN = re.compile(r"[\(\[]([^\)\]]*)[\)\]]")
+_NUDGE_CAP = 15
+
+
+@dataclass(frozen=True)
+class SongData:
+    """What the dump itself says about one song, beyond the group."""
+
+    subgenre: str | None
+    subgenre_nudge: int
+    markers: tuple[str, ...]
+    marker_nudge: int
+    explicit: bool | None  # True/False from a marker, None unknown
+
+    @property
+    def nudge(self) -> int:
+        return max(-_NUDGE_CAP, min(_NUDGE_CAP,
+                                    self.subgenre_nudge + self.marker_nudge))
+
+
+def _marker_segments(track: Track) -> list[str]:
+    """Text where a version marker can honestly live.
+
+    Parenthetical/bracketed parts of title and album, and the
+    title's " - " suffix (Apple's "Song - Live" style). The bare
+    title body is excluded on purpose: "Live Your Life" and
+    "Clean Bandit" style titles are not version markers.
+    """
+    segments = [m.group(1).lower() for m in _PAREN.finditer(track.name or "")]
+    segments += [m.group(1).lower() for m in _PAREN.finditer(track.album or "")]
+    if " - " in (track.name or ""):
+        segments.append(track.name.rsplit(" - ", 1)[1].lower())
+    # A live album often writes it without parentheses.
+    album = (track.album or "").lower()
+    if album.startswith("live at ") or album.startswith("live from "):
+        segments.append("live")
+    return segments
+
+
+def song_data(track: Track) -> SongData:
+    """Subgenre prior + version markers for one track. Pure."""
+    genre = (track.genre or "").lower()
+    subgenre, sub_nudge = None, 0
+    for needle, nudge in _SUBGENRES:
+        if needle in genre:
+            subgenre, sub_nudge = needle, nudge
+            break
+    segments = _marker_segments(track)
+    markers: list[str] = []
+    marker_nudge = 0
+    explicit: bool | None = None
+    for label, nudge, needles in _MARKERS:
+        hit = any(
+            seg.strip() == needle or seg.strip().startswith(needle + " ")
+            or seg.strip().endswith(" " + needle)
+            for seg in segments for needle in needles
+        )
+        if hit:
+            markers.append(label)
+            marker_nudge += nudge
+            if label == "explicit":
+                explicit = True
+            elif label == "clean":
+                explicit = False
+    return SongData(subgenre, sub_nudge, tuple(markers),
+                    marker_nudge, explicit)
+
+
+def data_nudge(track: Track) -> int:
+    """Capped subgenre+marker energy nudge for the fallback path."""
+    return song_data(track).nudge
+
+
+def data_confidence(
+    track: Track, known_genre: bool, data: SongData | None = None
+) -> tuple[int, tuple[str, ...]]:
+    """Coverage confidence 0..100 and the missing pieces, named.
+
+    Weights: BPM 35 (the only measured tempo signal), known genre
+    group 20, recognised subgenre 10, year 10, album 10, duration
+    15. `known_genre` is injected (Flow's genre_group != 7) so
+    this module does not import flow and create a cycle.
+    """
+    if data is None:
+        data = song_data(track)
+    score, missing = 0, []
+    if track.bpm is not None and track.bpm > 0:
+        score += 35
+    else:
+        missing.append("bpm")
+    if known_genre:
+        score += 20
+    else:
+        missing.append("genre")
+    if data.subgenre is not None:
+        score += 10
+    else:
+        missing.append("subgenre")
+    if track.year:
+        score += 10
+    else:
+        missing.append("year")
+    if (track.album or "").strip():
+        score += 10
+    else:
+        missing.append("album")
+    if track.duration_seconds:
+        score += 15
+    else:
+        missing.append("duration")
+    return score, tuple(missing)
+
+
+def _band(score: int) -> str:
+    if score >= 80:
+        return "80-100"
+    if score >= 60:
+        return "60-79"
+    if score >= 40:
+        return "40-59"
+    return "0-39"
+
+
+def data_quality_report(
+    tracks: Sequence[Track],
+    known_genre: Callable[[Track], bool],
+    energy: Callable[[Track], int],
+    examples: int = 10,
+) -> dict:
+    """Coverage + confidence + before/after examples for a dump.
+
+    `energy` is Flow's flow_energy (injected, same cycle reason):
+    an example's before is its energy minus the nudge, clamped to
+    Flow's 5..100, which is exact except when the clamp binds, in
+    which case before/after still bracket the real change.
+    Examples are the largest absolute nudges first, so the report
+    shows where the new data actually moves a song.
+    """
+    total = len(tracks)
+    bands: Counter[str] = Counter()
+    marker_counts: Counter[str] = Counter()
+    subgenre_counts: Counter[str] = Counter()
+    missing_counts: Counter[str] = Counter()
+    nudged: list[tuple[int, Track, SongData]] = []
+    explicit_known = 0
+    score_sum = 0
+    for track in tracks:
+        data = song_data(track)
+        score, missing = data_confidence(track, known_genre(track), data)
+        score_sum += score
+        bands[_band(score)] += 1
+        missing_counts.update(missing)
+        marker_counts.update(data.markers)
+        if data.subgenre is not None:
+            subgenre_counts[data.subgenre] += 1
+        if data.explicit is not None:
+            explicit_known += 1
+        if data.nudge:
+            nudged.append((abs(data.nudge), track, data))
+    nudged.sort(key=lambda item: -item[0])
+    example_rows = []
+    for _abs, track, data in nudged[: max(0, examples)]:
+        after = energy(track)
+        before = max(5, min(100, after - data.nudge))
+        example_rows.append({
+            "artist": track.artist, "title": track.name,
+            "genre": track.genre, "subgenre": data.subgenre,
+            "markers": list(data.markers), "nudge": data.nudge,
+            "energy_before": before, "energy_after": after,
+        })
+    return {
+        "total": total,
+        "confidence_mean": round(score_sum / total, 1) if total else 0.0,
+        "confidence_bands": {b: bands.get(b, 0)
+                             for b in ("80-100", "60-79", "40-59", "0-39")},
+        "missing": dict(missing_counts),
+        "subgenre_known": sum(subgenre_counts.values()),
+        "subgenres": sorted(subgenre_counts.items(),
+                            key=lambda kv: (-kv[1], kv[0])),
+        "markers": sorted(marker_counts.items(),
+                          key=lambda kv: (-kv[1], kv[0])),
+        "explicit_known": explicit_known,
+        "nudged": len(nudged),
+        "examples": example_rows,
+    }
+
+
+def format_data_quality(report: dict) -> list[str]:
+    total = report["total"]
+    lines = [
+        f"Song data quality: {total} songs, mean confidence "
+        f"{report['confidence_mean']}/100.",
+        "Confidence bands: " + ", ".join(
+            f"{band}: {count}"
+            for band, count in report["confidence_bands"].items()),
+    ]
+    if report["missing"]:
+        lines.append("Missing: " + ", ".join(
+            f"{name} {count}" for name, count in
+            sorted(report["missing"].items(), key=lambda kv: -kv[1])))
+    lines.append(
+        f"Subgenre recognised: {report['subgenre_known']}/{total}; "
+        f"version markers on {sum(c for _m, c in report['markers'])} "
+        f"marker hits; explicit/clean known: {report['explicit_known']}.")
+    if report["markers"]:
+        lines.append("Markers: " + ", ".join(
+            f"{name} {count}" for name, count in report["markers"]))
+    if report["subgenres"]:
+        lines.append("Subgenres: " + ", ".join(
+            f"{name} {count}" for name, count in report["subgenres"][:15]))
+    lines.append(
+        f"Energy nudge applies to {report['nudged']} songs "
+        "(missing-BPM fallback only; BPM songs unchanged).")
+    for ex in report["examples"]:
+        why = ", ".join(([ex["subgenre"]] if ex["subgenre"] else [])
+                        + ex["markers"])
+        lines.append(
+            f"  {ex['artist']} - {ex['title']}: "
+            f"{ex['energy_before']} -> {ex['energy_after']} ({why})")
+    lines.append("Nothing was changed.")
+    return lines

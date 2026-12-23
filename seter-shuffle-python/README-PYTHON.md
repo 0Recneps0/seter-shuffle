@@ -19,6 +19,41 @@ disabled. Backups, logs, and Rediscover history are kept; the
 v2.6 script and backups are never deleted or edited; rollback
 is `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`.
 
+EXPERIMENTAL 2026-12-22: better song data (subgenre + version
+markers + confidence) and honest sync wording (not stable, on top
+of exp-2026-12-21.1). Spencer's direction: the song data is weak,
+AI tags guess from text, BPM is usually missing. Two signals
+already in every dump were thrown away: the subgenre inside the
+raw genre string (trap matched no genre group at all, shoegaze
+scored as plain rock) and version markers in titles (an acoustic
+cut scored exactly like the studio version). New
+seter_shuffle/song_data.py reads both: an ordered subgenre map
+whose nudges are deltas from the group nudge (no double-counting
+ambient/worship/reggaeton, which the groups already price), and
+markers read only from parentheticals and " - " suffixes, so
+"Live Your Life" is not a live recording and "(Remastered)"
+changes nothing. The capped (-15..+15) nudge feeds Flow's
+missing-BPM fallback only; the BPM path is byte-for-byte legacy,
+and a song with no subgenre match and no marker scores exactly as
+before. Examples: studio 57 -> acoustic 45, trap (Live) 57 -> 66.
+New `./run.sh data-quality` (changes nothing) prints per-song
+data confidence (coverage score with missing pieces named, not
+an accuracy claim), subgenre/marker/explicit coverage, and
+before/after examples, so the next data source can work the
+lowest-confidence songs first. Also the Dec 22 sync fix ships:
+sync-status.applescript string-compare form (reserved `st`,
+undefined enum names) verified on Spencer's Mac that day, and
+sync wording everywhere (Python, run.sh log/notify, bridge
+header) now says "upload queue empty" plus the phone
+playlist-top check, never "fully synced / safe to use your
+phone" from upload counts alone, because playlist-order
+propagation has no measurable signal (queue empty Dec 22, phone
+still on the old order). Mac test if he wants it:
+`./run.sh data-quality`, then `./run.sh sync-status`. Tests:
+1035 pass here (1023 baseline + 12 new in
+tests/test_song_data.py; sync tests updated to pin the honest
+wording and forbid the old claim).
+
 EXPERIMENTAL 2026-12-21: Rediscover picks explain themselves
 (not stable, not installed anywhere, on top of exp-2026-12-20.1).
 A Rediscover preview printed each pick as bare "artist - title",
