@@ -2,7 +2,7 @@
 
 True-random (Fisher-Yates) shuffle, **Flow** energy-arc sequencing, **Rediscover**, duplicate removal, and automatic daily runs for Apple Music — with library protection.
 
-> **Current release (v3.5+ / experimental): Python core**
+> **Current release (v4.0): Python core**
 > Active development now lives in [`seter-shuffle-python/`](seter-shuffle-python/).
 > See [`seter-shuffle-python/README-PYTHON.md`](seter-shuffle-python/README-PYTHON.md) for the full Python guide, Flow arcs, AI tagging, measured audio features (ReccoBeats / Apple previews / Deezer panel), and the local Options web page.
 >

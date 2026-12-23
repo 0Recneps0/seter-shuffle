@@ -62,7 +62,7 @@ Design, so the tests pin the right contract:
   * Banner (run.sh only, menu only): Spencer's own ASCII art —
     his "SeTeR" block in bold cyan, his "SHUFFLE" block in bold
     italic magenta (italic escape \\033[3m, closed with \\033[23m),
-    then a dim "v3.5" line. The printf lines were
+    then a dim "v4.0" line. The printf lines were
     generated from his files, never retyped. Colors exist only
     when stdout is a terminal; piped/test output stays
     byte-identical (no escape bytes anywhere). Subcommand and log
@@ -1013,7 +1013,7 @@ class BannerColorTests(unittest.TestCase):
             self.assertIn("▄█▀▀▀█▄█████▀", out)
             self.assertIn("█▀█████▀▄████▄", out)
             self.assertNotIn("S H U F F L E", out)
-            self.assertIn("v3.5", out)
+            self.assertIn("v4.0", out)
 
     def test_banner_italic_escape_when_colors_set(self):
         colors = (

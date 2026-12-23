@@ -2728,7 +2728,7 @@ print_banner() {
   printf '%s%s%s%s%s\n' "${C_BOLD_MAGENTA:-}" "${C_ITALIC:-}" '  ▄     ▀██ ██      ██   ██       █   ██   █   ██   █   ██     ▄ ██   █  ▄' "${C_ITALIC_OFF:-}" "${C_RESET:-}"
   printf '%s%s%s%s%s\n' "${C_BOLD_MAGENTA:-}" "${C_ITALIC:-}" ' ██     ██ ██      ██   ██▄     ▄█   ██       ██       ██    ▄█ ██     ▄█' "${C_ITALIC_OFF:-}" "${C_RESET:-}"
   printf '%s%s%s%s%s\n' "${C_BOLD_MAGENTA:-}" "${C_ITALIC:-}" '█▀█████▀▄████▄  ▄████▄▄ ▀██████▀▀ ▄████▄   ▄████▄   ████████████████████' "${C_ITALIC_OFF:-}" "${C_RESET:-}"
-  printf '%s%s%s\n' "${C_DIM:-}" 'v3.5' "${C_RESET:-}"
+  printf '%s%s%s\n' "${C_DIM:-}" 'v4.0' "${C_RESET:-}"
 }
 
 # Prompt, validate, and save one numeric Options value. $1 =
