@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from seter_shuffle import song_features
+from seter_shuffle import features_dsp
 from seter_shuffle.ai_tags import build_prompt, track_signature
 from seter_shuffle.song_data import data_quality_report, format_data_quality
 from seter_shuffle.song_features import (
@@ -488,7 +488,7 @@ class ProfileTests(unittest.TestCase):
     def test_analyze_audio_file_full_vs_snippet_scalar(self):
         samples = self._evil_jordan_shape()
         with mock.patch.object(
-            song_features, "decode_audio",
+            features_dsp, "decode_audio",
             return_value=(samples, self.RATE),
         ):
             local = analyze_audio_file("x.m4a", source="local_file")

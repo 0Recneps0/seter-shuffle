@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -121,13 +120,7 @@ OPTION_FUNCS = [
     "load_persisted_options",
     "menu_pick_playlist",
     "menu_options",
-    "options_json_escape",
-    "options_state_entry",
-    "options_state_locked",
     "options_state",
-    "options_set_env_locked",
-    "options_set_toggle",
-    "options_set_number",
     "options_set",
     "options_page_overrides_json",
 ]
@@ -138,8 +131,14 @@ OPTIONS_LIB = "\n".join(
 
 
 def _run_options_script(tail, stdin, tmp, extra_env=None):
+    merged_env = {
+        "PY": sys.executable,
+        "ROOT": str(ROOT),
+    }
+    if extra_env:
+        merged_env.update(extra_env)
     return _menu._run_options_script(
-        "set -u\n" + OPTIONS_LIB + "\n" + tail, stdin, tmp, extra_env
+        "set -u\n" + OPTIONS_LIB + "\n" + tail, stdin, tmp, merged_env
     )
 
 
@@ -893,23 +892,18 @@ class OptionsPageStructureTests(unittest.TestCase):
             self.assertIn(cmd, skip_lists[0], cmd)
 
     def test_env_var_lists_stay_in_sync(self):
-        # The bash overrides table and the Python scrub list must
-        # name the same variables, or a file value could leak
-        # into a child as a fake override (or a real override
-        # could be hidden).
-        import re
+        # options.py is the single source of truth shared by
+        # options_page.py and run.sh's options-state/set/overrides.
+        from seter_shuffle import options as _opts
 
-        bash_vars = set(
-            re.findall(r'"(SETER_[A-Z_]+)\|', RUN_TEXT.split(
-                "options_page_overrides_json() {"
-            )[1].split("\n}\n")[0])
-        )
-        self.assertEqual(bash_vars, set(_page.OPTION_ENV_VARS))
+        self.assertEqual(set(_opts._MARKER_BY_ENV), set(_page.OPTION_ENV_VARS))
         self.assertEqual(
             len(_page.OPTION_ENV_VARS), len(set(_page.OPTION_ENV_VARS))
         )
         schema_env_vars = {s["env_var"] for s in _page.SETTINGS_SCHEMA}
         self.assertEqual(schema_env_vars, set(_page.OPTION_ENV_VARS))
+        self.assertIs(_page.SETTINGS_SCHEMA, _opts.SETTINGS_SCHEMA)
+        self.assertIs(_page.OPTION_ENV_VARS, _opts.OPTION_ENV_VARS)
 
 
 if __name__ == "__main__":

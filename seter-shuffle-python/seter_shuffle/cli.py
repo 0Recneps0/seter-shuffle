@@ -118,7 +118,6 @@ from .flow import (
     flow_runtime_summary,
     flow_transition_report,
     flow_variety_summary,
-    normalize_flow_shape,
     prepare_flow,
 )
 from .manifest import write_library_manifest
@@ -611,13 +610,42 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
-def _run(args: argparse.Namespace) -> int:
-    if args.command == "fetch-features":
-        tracks = load_library(args.library)
-        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-        store = FeatureStore(ai_dir / "song-features.json")
-        fetched_total = 0
-        misses_recorded = 0
+def _cmd_fetch_features(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    store = FeatureStore(ai_dir / "song-features.json")
+    fetched_total = 0
+    misses_recorded = 0
+    dirty = False
+    unsaved = 0
+    checkpoint_every = 10
+
+    def _checkpoint() -> None:
+        nonlocal dirty, unsaved
+        dirty = True
+        unsaved += 1
+        if unsaved >= checkpoint_every:
+            store.save()
+            unsaved = 0
+
+    orig_put_source = store.put_source
+    orig_put_miss = store.put_miss
+
+    def _put_source(*a: Any, **kw: Any) -> bool:
+        stored = orig_put_source(*a, **kw)
+        if stored:
+            _checkpoint()
+        return stored
+
+    def _put_miss(*a: Any, **kw: Any) -> str:
+        retry_after = orig_put_miss(*a, **kw)
+        _checkpoint()
+        return retry_after
+
+    store.put_source = _put_source  # type: ignore[method-assign]
+    store.put_miss = _put_miss  # type: ignore[method-assign]
+
+    try:
         if args.source in ("both", "reccobeats"):
             cache_path = (
                 Path(args.spotify_cache) if args.spotify_cache
@@ -662,6 +690,8 @@ def _run(args: argparse.Namespace) -> int:
         if args.source in ("both", "preview"):
             stats = fetch_previews(
                 tracks, store, limit=args.limit, refresh=args.refresh,
+                log=lambda message: print(
+                    message, file=sys.stderr, flush=True),
             )
             fetched_total += stats["fetched"]
             print(
@@ -671,153 +701,137 @@ def _run(args: argparse.Namespace) -> int:
                 f"iTunes match, {stats['skipped']} skipped "
                 f"({stats['checked']} checked)."
             )
-        if fetched_total or misses_recorded:
+    finally:
+        store.put_source = orig_put_source  # type: ignore[method-assign]
+        store.put_miss = orig_put_miss  # type: ignore[method-assign]
+        if dirty and unsaved:
             store.save()
-            print(
-                f"Measured features saved to "
-                f"{ai_dir / 'song-features.json'}."
-            )
-        else:
-            print("Nothing fetched; feature cache unchanged.")
-        return 0
-
-    if args.command == "fetch-overviews":
-        tracks = load_library(args.library)
-        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-        store = OverviewStore(ai_dir / "song-overviews")
-        stats = fetch_missing_overviews(tracks, store, limit=args.limit)
+    if dirty or fetched_total or misses_recorded:
         print(
-            f"Song overviews: {stats['fetched']} fetched, "
-            f"{stats['cached']} already cached, {stats['failed']} failed "
-            f"(no article or offline), {stats['skipped']} skipped "
-            f"({stats['checked']} checked)."
+            f"Measured features saved to "
+            f"{ai_dir / 'song-features.json'}."
         )
-        return 0
+    else:
+        print("Nothing fetched; feature cache unchanged.")
+    return 0
 
-    if args.command == "ai-selftest":
-        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-        return 0 if selftest(FmClient(ai_dir)) else 1
 
-    if args.command == "dedupe-positions":
-        # A playlist dump repeats IDs by definition: that is
-        # exactly what dedupe is removing.
-        tracks = load_library(args.library, allow_duplicates=True)
-        _kept, removed = split_duplicates(tracks, args.match)
-        # Removed entries are elements of the input list, so
-        # their dump positions are found by object identity,
-        # not by ID: two entries can share an ID, and a
-        # same-song entry shares no ID with its kept copy.
-        positions_by_id = {id(t): i + 1 for i, t in enumerate(tracks)}
-        positions = sorted(
-            (positions_by_id[id(t)] for t, _kept_t, _why in removed),
-            reverse=True,
-        )
+def _cmd_fetch_overviews(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    store = OverviewStore(ai_dir / "song-overviews")
+    stats = fetch_missing_overviews(tracks, store, limit=args.limit)
+    print(
+        f"Song overviews: {stats['fetched']} fetched, "
+        f"{stats['cached']} already cached, {stats['failed']} failed "
+        f"(no article or offline), {stats['skipped']} skipped "
+        f"({stats['checked']} checked)."
+    )
+    return 0
+
+
+def _cmd_dedupe_positions(args: argparse.Namespace) -> int:
+    # A playlist dump repeats IDs by definition: that is
+    # exactly what dedupe is removing.
+    tracks = load_library(args.library, allow_duplicates=True)
+    _kept, removed = split_duplicates(tracks, args.match)
+    # Removed entries are elements of the input list, so
+    # their dump positions are found by object identity,
+    # not by ID: two entries can share an ID, and a
+    # same-song entry shares no ID with its kept copy.
+    positions_by_id = {id(t): i + 1 for i, t in enumerate(tracks)}
+    positions = sorted(
+        (positions_by_id[id(t)] for t, _kept_t, _why in removed),
+        reverse=True,
+    )
+    Path(args.out).write_text(
+        "\n".join(str(p) for p in positions) + ("\n" if positions else ""),
+        encoding="utf-8",
+    )
+    print(f"Dedupe positions: {len(positions)} duplicate entries.")
+    return 0
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    # The dump-frame clock (see tracks.dump_now), so the Flow
+    # energy range in the report is the range Flow itself builds
+    # from this dump (see audit_library): a clock-free audit
+    # understates it by up to 5 points whenever recency applies,
+    # and a true-UTC clock skews every age by the UTC offset
+    # because the dump labels local time as UTC.
+    report = audit_library(tracks, now=dump_now())
+    if args.out is not None:
         Path(args.out).write_text(
-            "\n".join(str(p) for p in positions) + ("\n" if positions else ""),
-            encoding="utf-8",
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
-        print(f"Dedupe positions: {len(positions)} duplicate entries.")
-        return 0
+    for line in format_audit(report, top_genres=args.top_genres):
+        print(line)
+    return 0
 
-    if args.command == "validate-order":
-        ids = validate_order_file(
-            args.library,
-            args.order_txt,
-            order_json_path=args.order_json,
-            mode=args.mode,
-            expected_count=args.expected_count,
-            dedupe_match=args.dedupe_match,
+
+def _cmd_data_quality(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    feature_path = ai_dir / "song-features.json"
+    features = None
+    if feature_path.is_file():
+        store = FeatureStore(feature_path)
+        features = {
+            t.persistent_id: fused
+            for t in tracks
+            if (fused := store.fused_for(t)) is not None
+        }
+    report = data_quality_report(
+        tracks,
+        known_genre=lambda t: genre_group(t.genre) != 7,
+        energy=lambda t: flow_energy(t, now=dump_now()),
+        examples=args.examples,
+        features=features,
+    )
+    if args.out is not None:
+        Path(args.out).write_text(
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
-        print(f"Order valid: {len(ids)} IDs (mode: {args.mode or 'any'}).")
-        return 0
+    for line in format_data_quality(report):
+        print(line)
+    return 0
 
-    if args.command == "validate-backup":
-        ids = validate_backup_file(args.backup)
-        print(f"Backup valid: {len(ids)} IDs.")
-        return 0
 
-    if args.command == "library-manifest":
-        tracks = load_library(args.library)
-        count = write_library_manifest(tracks, args.out)
-        print(f"Library manifest: {count} tracks written to {args.out}.")
-        return 0
+def _cmd_record_history(args: argparse.Namespace) -> int:
+    from datetime import date
 
-    if args.command == "audit":
-        tracks = load_library(args.library)
-        # The dump-frame clock (see tracks.dump_now), so the Flow
-        # energy range in the report is the range Flow itself builds
-        # from this dump (see audit_library): a clock-free audit
-        # understates it by up to 5 points whenever recency applies,
-        # and a true-UTC clock skews every age by the UTC offset
-        # because the dump labels local time as UTC.
-        report = audit_library(tracks, now=dump_now())
-        if args.out is not None:
-            Path(args.out).write_text(
-                json.dumps(report, indent=2) + "\n", encoding="utf-8"
-            )
-        for line in format_audit(report, top_genres=args.top_genres):
-            print(line)
-        return 0
-
-    if args.command == "data-quality":
-        tracks = load_library(args.library)
-        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-        feature_path = ai_dir / "song-features.json"
-        features = None
-        if feature_path.is_file():
-            store = FeatureStore(feature_path)
-            features = {
-                t.persistent_id: fused
-                for t in tracks
-                if (fused := store.fused_for(t)) is not None
-            }
-        report = data_quality_report(
-            tracks,
-            known_genre=lambda t: genre_group(t.genre) != 7,
-            energy=lambda t: flow_energy(t, now=dump_now()),
-            examples=args.examples,
-            features=features,
+    today = date.fromisoformat(args.today) if args.today else None
+    ids = [
+        line.strip()
+        for line in Path(args.ids_file).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    recorded = record_rediscover_history(
+        args.history, ids, args.cooldown_days, today
+    )
+    # The one step of the daily run that writes state but used to
+    # print nothing: run.sh tees this step's stdout into the run
+    # log, so the confirmation is the log's proof the cooldown
+    # was recorded after a successful apply. Print-only: the
+    # history rule and file content are unchanged.
+    if args.cooldown_days < 1:
+        print(
+            f"History not recorded: cooldown is {args.cooldown_days} days, "
+            "nothing was written."
         )
-        if args.out is not None:
-            Path(args.out).write_text(
-                json.dumps(report, indent=2) + "\n", encoding="utf-8"
-            )
-        for line in format_data_quality(report):
-            print(line)
-        return 0
-
-    if args.command == "record-history":
-        from datetime import date
-
-        today = date.fromisoformat(args.today) if args.today else None
-        ids = [
-            line.strip()
-            for line in Path(args.ids_file).read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        recorded = record_rediscover_history(
-            args.history, ids, args.cooldown_days, today
+    elif recorded == 0:
+        print("History recorded: 0 IDs; nothing appended (empty IDs file).")
+    else:
+        print(
+            f"History recorded: {recorded} "
+            f"ID{'s' if recorded != 1 else ''} appended to "
+            f"{args.history} (cooldown {args.cooldown_days} days)."
         )
-        # The one step of the daily run that writes state but used to
-        # print nothing: run.sh tees this step's stdout into the run
-        # log, so the confirmation is the log's proof the cooldown
-        # was recorded after a successful apply. Print-only: the
-        # history rule and file content are unchanged.
-        if args.cooldown_days < 1:
-            print(
-                f"History not recorded: cooldown is {args.cooldown_days} days, "
-                "nothing was written."
-            )
-        elif recorded == 0:
-            print("History recorded: 0 IDs; nothing appended (empty IDs file).")
-        else:
-            print(
-                f"History recorded: {recorded} "
-                f"ID{'s' if recorded != 1 else ''} appended to "
-                f"{args.history} (cooldown {args.cooldown_days} days)."
-            )
-        return 0
+    return 0
 
+
+def _cmd_order(args: argparse.Namespace) -> int:
     # Only a one-playlist shuffle may see duplicate IDs in a dump
     # (see --allow-duplicates above), plus dedupe itself, whose
     # whole job is reading a dump that repeats IDs. Every other
@@ -839,6 +853,7 @@ def _run(args: argparse.Namespace) -> int:
     now = dump_now()
     command = args.command
     annotations: list[str] | None = None
+    removed_pairs = []
 
     if command == "dedupe":
         # Unique songs, first occurrence order: the dedupe order is
@@ -1012,6 +1027,45 @@ def _run(args: argparse.Namespace) -> int:
             if runtime is not None:
                 print(runtime)
     return 0
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.command == "fetch-features":
+        return _cmd_fetch_features(args)
+    if args.command == "fetch-overviews":
+        return _cmd_fetch_overviews(args)
+    if args.command == "ai-selftest":
+        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+        return 0 if selftest(FmClient(ai_dir)) else 1
+    if args.command == "dedupe-positions":
+        return _cmd_dedupe_positions(args)
+    if args.command == "validate-order":
+        ids = validate_order_file(
+            args.library,
+            args.order_txt,
+            order_json_path=args.order_json,
+            mode=args.mode,
+            expected_count=args.expected_count,
+            dedupe_match=args.dedupe_match,
+        )
+        print(f"Order valid: {len(ids)} IDs (mode: {args.mode or 'any'}).")
+        return 0
+    if args.command == "validate-backup":
+        ids = validate_backup_file(args.backup)
+        print(f"Backup valid: {len(ids)} IDs.")
+        return 0
+    if args.command == "library-manifest":
+        tracks = load_library(args.library)
+        count = write_library_manifest(tracks, args.out)
+        print(f"Library manifest: {count} tracks written to {args.out}.")
+        return 0
+    if args.command == "audit":
+        return _cmd_audit(args)
+    if args.command == "data-quality":
+        return _cmd_data_quality(args)
+    if args.command == "record-history":
+        return _cmd_record_history(args)
+    return _cmd_order(args)
 
 
 if __name__ == "__main__":

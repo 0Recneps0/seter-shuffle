@@ -676,10 +676,16 @@ class FlowTagger:
         is missing data, never a tagging failure."""
         if self.features is None:
             return None
+        cache = getattr(self, "_run_features", None)
+        if cache is not None and track.persistent_id in cache:
+            return cache[track.persistent_id]
         try:
-            return self.features.fused_for(track)
+            fused = self.features.fused_for(track)
         except Exception:
-            return None
+            fused = None
+        if cache is not None:
+            cache[track.persistent_id] = fused
+        return fused
 
     def _feature_hash(self, track: Track) -> str:
         fused = self._features_for(track)
@@ -699,18 +705,22 @@ class FlowTagger:
             unique.setdefault(t.persistent_id, t)
         result: dict[str, AiTag] = {}
         need: list[Track] = []
-        for pid, t in unique.items():
-            tag = self.cache.get(
-                t, self._overview_for(t), self._feature_hash(t)
-            )
-            if tag is not None:
-                result[pid] = tag
-                self.stats["cached"] += 1
-            else:
-                need.append(t)
-        if need:
-            self._tag_missing(need, result)
-        return result
+        self._run_features: dict[str, FusedFeatures | None] | None = {}
+        try:
+            for pid, t in unique.items():
+                tag = self.cache.get(
+                    t, self._overview_for(t), self._feature_hash(t)
+                )
+                if tag is not None:
+                    result[pid] = tag
+                    self.stats["cached"] += 1
+                else:
+                    need.append(t)
+            if need:
+                self._tag_missing(need, result)
+            return result
+        finally:
+            self._run_features = None
 
     def _tag_missing(self, need: list[Track], result: dict[str, AiTag]) -> None:
         self._started = self.clock()

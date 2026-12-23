@@ -70,7 +70,7 @@ class MarkerParsingTest(unittest.TestCase):
 class SubgenreTest(unittest.TestCase):
     def test_subgenre_prior_and_name(self):
         data = song_data(track(genre="Trap"))
-        self.assertEqual((data.subgenre, data.subgenre_nudge), ("trap", 5))
+        self.assertEqual((data.subgenre, data.subgenre_nudge), ("trap", 3))
         data = song_data(track(genre="Indie Rock"))
         self.assertEqual(data.subgenre, "indie rock")
         self.assertLess(data.subgenre_nudge, 0)

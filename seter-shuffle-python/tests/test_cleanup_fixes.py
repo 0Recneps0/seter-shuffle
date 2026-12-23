@@ -1,0 +1,217 @@
+"""Regression tests for cleanup fixes on experimental."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import tempfile
+import typing
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from seter_shuffle import cli, rediscover
+from seter_shuffle.ai_tags import FlowTagger, TagCache
+from seter_shuffle.flow import flow_energy, genre_group
+from seter_shuffle.song_features import FeatureStore, SourceFeature, fetch_previews
+from seter_shuffle.tracks import Track
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _track(pid: str, name: str = "Song", artist: str = "Artist", **kw) -> Track:
+    return Track(persistent_id=pid, name=name, artist=artist, **kw)
+
+
+class RediscoverTypeHintsTests(unittest.TestCase):
+    def test_type_hints_resolve(self):
+        for fn in (
+            rediscover._base_date,
+            rediscover.is_rediscover_eligible,
+            rediscover.rediscover_weight,
+            rediscover.pick_rediscover,
+            rediscover.rediscover_reason,
+            rediscover.rediscover_summary,
+        ):
+            hints = typing.get_type_hints(fn)
+            self.assertTrue(hints)
+
+
+class CompoundGenreOverrideTests(unittest.TestCase):
+    def test_extended_compound_genres(self):
+        self.assertEqual(genre_group("Alternative Dance"), 3)
+        self.assertEqual(genre_group("Alternative Electronic"), 3)
+        self.assertEqual(genre_group("Alternative Soul"), 4)
+        self.assertEqual(genre_group("Alternative Jazz"), 4)
+        self.assertEqual(genre_group("Lo-Fi Hip-Hop"), 6)
+        self.assertEqual(genre_group("Lofi Hip Hop"), 6)
+        self.assertEqual(genre_group("Pop Country"), 5)
+
+    def test_bpm_legacy_path_unchanged(self):
+        for genre, expected in (
+            ("Alternative Dance", 83),
+            ("Alternative Soul", 83),
+            ("Lo-Fi Hip-Hop", 80),
+        ):
+            self.assertEqual(
+                flow_energy(_track("1", genre=genre, bpm=120.0)),
+                expected,
+                genre,
+            )
+
+
+class PreviewCircuitBreakerTests(unittest.TestCase):
+    def test_stops_after_three_consecutive_search_failures(self):
+        tracks = [_track(f"p{i}", name=f"S{i}") for i in range(6)]
+        calls: list[str] = []
+        logs: list[str] = []
+
+        def fail_get(url, headers):
+            calls.append(url)
+            return 429, "rate limited"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = FeatureStore(Path(tmp) / "song-features.json")
+            stats = fetch_previews(
+                tracks,
+                store,
+                http_get=fail_get,
+                sleep=lambda _s: None,
+                log=logs.append,
+            )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(stats["failed"], 3)
+        self.assertEqual(stats["skipped"], 3)
+        self.assertEqual(stats["checked"], 6)
+        self.assertTrue(any("3 failures in a row" in m for m in logs))
+
+    def test_no_match_resets_failure_streak(self):
+        tracks = [_track(f"p{i}", name=f"S{i}") for i in range(5)]
+        statuses = [500, 500, 200, 500, 500]
+        idx = 0
+
+        def mixed_get(url, headers):
+            nonlocal idx
+            code = statuses[idx]
+            idx += 1
+            return code, json.dumps({"results": []})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = FeatureStore(Path(tmp) / "song-features.json")
+            stats = fetch_previews(
+                tracks,
+                store,
+                http_get=mixed_get,
+                sleep=lambda _s: None,
+            )
+        self.assertEqual(idx, 5)
+        self.assertEqual(stats["failed"], 4)
+        self.assertEqual(stats["no_match"], 1)
+        self.assertEqual(stats["skipped"], 0)
+
+
+class IncrementalSaveTests(unittest.TestCase):
+    def test_cli_fetch_features_saves_on_mid_run_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            lib = tmp_path / "lib.json"
+            lib.write_text(
+                json.dumps(
+                    {
+                        "tracks": [
+                            {"persistent_id": "1", "name": "A", "artist": "X"},
+                            {"persistent_id": "2", "name": "B", "artist": "Y"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ai_dir = tmp_path / "ai"
+            ai_dir.mkdir()
+
+            def partial_fetch(tracks, store, **kw):
+                store.put_source(
+                    tracks[0],
+                    SourceFeature(
+                        source="deezer",
+                        energy=None,
+                        confidence=0.7,
+                        fetched_at="2026-12-22",
+                        raw={"bpm": 120.0, "gain": -8.0, "deezer_id": 1},
+                    ),
+                )
+                raise RuntimeError("boom")
+
+            buf = io.StringIO()
+            with (
+                mock.patch.object(cli, "fetch_deezer", side_effect=partial_fetch),
+                contextlib.redirect_stdout(buf),
+                self.assertRaises(RuntimeError),
+            ):
+                cli.main(
+                    [
+                        "fetch-features",
+                        "--library",
+                        str(lib),
+                        "--ai-dir",
+                        str(ai_dir),
+                        "--source",
+                        "deezer",
+                    ]
+                )
+            saved = FeatureStore(ai_dir / "song-features.json")
+            self.assertTrue(saved.has_source(Track(persistent_id="1"), "deezer"))
+
+
+class FlowTaggerFeatureCacheTests(unittest.TestCase):
+    def test_fused_for_called_once_per_track_per_run(self):
+        class CountingFeatures:
+            def __init__(self):
+                self.calls = 0
+
+            def fused_for(self, track):
+                self.calls += 1
+                return None
+
+        class StubClient:
+            batch_schema = None
+            item_schema = Path("/nonexistent")
+
+            def ensure_schemas(self):
+                return None
+
+            def respond(self, tracks, schema, overviews, features):
+                return json.dumps(
+                    {"items": [{"id": 1, "energy": 55, "mood": "mellow"}]}
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = TagCache(Path(tmp) / "ai-tags.json")
+            features = CountingFeatures()
+            tagger = FlowTagger(
+                cache,
+                StubClient(),
+                features=features,
+                overviews_enabled=False,
+            )
+            tagger([_track("p1")])
+        self.assertEqual(features.calls, 1)
+
+
+class ScriptHygieneTests(unittest.TestCase):
+    def test_run_sh_supports_fetch_features_flags(self):
+        text = (ROOT / "run.sh").read_text(encoding="utf-8")
+        self.assertIn("fetch-features deezer [limit]", text)
+        self.assertIn('[ "${2#-}" != "$2" ]', text)
+
+    def test_dump_library_clears_properties(self):
+        text = (ROOT / "bridge" / "dump-library.applescript").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("set my cPID to {}\n\tset my cName to {}", text)
+        self.assertIn('set my cOut to {}\n\treturn "dumped "', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

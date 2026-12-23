@@ -1,6 +1,23 @@
 # SeTeR Shuffle
 
-True-random (Fisher-Yates) shuffle for Apple Music, with library protection.
+True-random (Fisher-Yates) shuffle, **Flow** energy-arc sequencing, **Rediscover**, duplicate removal, and automatic daily runs for Apple Music — with library protection.
+
+> **Current release (v3.5+ / experimental): Python core**
+> Active development now lives in [`seter-shuffle-python/`](seter-shuffle-python/).
+> See [`seter-shuffle-python/README-PYTHON.md`](seter-shuffle-python/README-PYTHON.md) for the full Python guide, Flow arcs, AI tagging, measured audio features (ReccoBeats / Apple previews / Deezer panel), and the local Options web page.
+>
+> To install or update the Python core:
+> ```bash
+> bash install-or-update.sh
+> ```
+> (or double-click `SeTeR-Shuffle-Install.command`).
+>
+> The rest of this README documents the legacy **v2.6 AppleScript-only** build kept in the repository root.
+
+---
+
+## Legacy v2.6 AppleScript build
+
 macOS AppleScript: no developer account, no API tokens, no dependencies.
 
 Music's built-in shuffle only changes playback order. SeTeR Shuffle actually **rewrites a playlist's order**, so the shuffle is genuinely random and stays that way on every device the playlist syncs to. It also builds a **Rediscover** playlist of songs you used to love and forgot about, and it can run by itself every morning.
