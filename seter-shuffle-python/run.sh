@@ -3128,7 +3128,7 @@ menu_options() {
 if [ "$CMD" = "menu" ]; then
   while true; do
     print_banner
-    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
       "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  2) Rediscover${C_RESET:-}" \
@@ -3141,6 +3141,8 @@ if [ "$CMD" = "menu" ]; then
       "${C_BOLD_CYAN:-}  9) Fetch song overviews (for AI tagging)${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  10) Options in browser${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  11) Check iCloud sync status${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  12) Fetch measured features (ReccoBeats / Previews / Deezer)${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  13) Song data quality report${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
     printf 'Choice: '
     read -r choice || exit 0
@@ -3214,6 +3216,35 @@ if [ "$CMD" = "menu" ]; then
         ;;
       11)
         bash "$ROOT/run.sh" sync-status || notify "SeTeR Shuffle: sync status check failed"
+        ;;
+      12)
+        printf '\n%s\n  1) ReccoBeats + Apple previews (default)\n  2) ReccoBeats only (fast, via Spotify cache)\n  3) Apple previews only (~20/min)\n  4) Deezer panel only (bpm/gain, no energy vote)\n  0) Back\nChoice: ' "${C_BOLD:-}Fetch measured features (read-only for Music)${C_RESET:-}"
+        read -r fchoice || exit 0
+        case "$fchoice" in
+          1|2|3|4)
+            printf 'Limit per source (blank for all): '
+            read -r flim || exit 0
+            case "$fchoice" in
+              1)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features "$flim" || notify "SeTeR Shuffle: fetch features failed"; else bash "$ROOT/run.sh" fetch-features || notify "SeTeR Shuffle: fetch features failed"; fi
+                ;;
+              2)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features --source reccobeats --limit "$flim" || notify "SeTeR Shuffle: ReccoBeats fetch failed"; else bash "$ROOT/run.sh" fetch-features --source reccobeats || notify "SeTeR Shuffle: ReccoBeats fetch failed"; fi
+                ;;
+              3)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features --source preview --limit "$flim" || notify "SeTeR Shuffle: preview fetch failed"; else bash "$ROOT/run.sh" fetch-features --source preview || notify "SeTeR Shuffle: preview fetch failed"; fi
+                ;;
+              4)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features deezer "$flim" || notify "SeTeR Shuffle: Deezer fetch failed"; else bash "$ROOT/run.sh" fetch-features deezer || notify "SeTeR Shuffle: Deezer fetch failed"; fi
+                ;;
+            esac
+            ;;
+          0|q|quit) ;;
+          *) echo "unknown choice: $fchoice" ;;
+        esac
+        ;;
+      13)
+        bash "$ROOT/run.sh" data-quality || notify "SeTeR Shuffle: data quality report failed"
         ;;
       0|q|quit)
         exit 0
