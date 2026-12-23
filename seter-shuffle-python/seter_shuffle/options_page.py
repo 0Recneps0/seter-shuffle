@@ -68,6 +68,12 @@ HTML_PAGE = """<!DOCTYPE html>
   .playlist-row input[type=text] { width: 180px; }
   .apply { padding: 7px 12px; font-size: 14px; border-radius: 6px; border: 1px solid #888; background: #eee; cursor: pointer; }
   .apply:disabled { opacity: 0.45; cursor: not-allowed; }
+  .actions-bar { display: flex; align-items: center; gap: 10px; margin: 10px 0 12px; flex-wrap: wrap; font-size: 14px; }
+  .actions-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .action-card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .action-card .desc { margin-top: 0; flex: 1; }
+  @media (prefers-color-scheme: dark) { .action-card { border-color: #333; } #action-out { background: #1a1a1a; border-color: #333; color: #ddd; } }
+  #action-out { margin-top: 12px; padding: 12px; background: #f6f6f6; border: 1px solid #ddd; border-radius: 8px; font-size: 12px; white-space: pre-wrap; max-height: 320px; overflow: auto; display: none; }
   .foot { margin-top: 32px; font-size: 13px; color: #666; }
   #status { font-size: 14px; color: #c00; margin-bottom: 16px; }
 </style>
@@ -77,12 +83,86 @@ HTML_PAGE = """<!DOCTYPE html>
 <p class="sub">Changes save as you make them. The terminal menu (<code>./run.sh menu</code> → Options) shows the same values.</p>
 <div id="status"></div>
 <div id="groups"></div>
+<h2>Data &amp; Fetch (read-only for Music)</h2>
+<p class="desc">Update your cached Flow sources or inspect library coverage without running terminal commands. None of these buttons change any Music playlist.</p>
+<div class="actions-bar">
+  <label for="action-limit">Limit per fetch run (blank = all):</label>
+  <input id="action-limit" type="number" min="1" max="10000" step="1" value="50">
+  <span id="action-status" class="saved"></span>
+</div>
+<div class="actions-grid" id="actions-grid"></div>
+<pre id="action-out"></pre>
 <p class="foot">This page runs on your Mac only (127.0.0.1). Nothing leaves the machine. Stop the server with Ctrl-C in the terminal.</p>
 <script>
 const groupsEl = document.getElementById('groups');
 const statusEl = document.getElementById('status');
+const actionsGridEl = document.getElementById('actions-grid');
+const actionLimitEl = document.getElementById('action-limit');
+const actionStatusEl = document.getElementById('action-status');
+const actionOutEl = document.getElementById('action-out');
+const ACTIONS = [
+  {id: 'fetch_reccobeats', label: 'Fetch ReccoBeats', desc: 'Fast batch energy + valence/tempo/loudness via your Spotify cache.', uses_limit: true},
+  {id: 'fetch_preview', label: 'Fetch Apple Previews', desc: '30s iTunes previews + stdlib DSP energy (~20 calls/min).', uses_limit: true},
+  {id: 'fetch_deezer', label: 'Fetch Deezer Panel', desc: 'Panel-only bpm/gain (zero energy vote; before Jan 2027 deprecation).', uses_limit: true},
+  {id: 'fetch_overviews', label: 'Fetch Song Overviews', desc: 'Wikipedia summaries + MusicBrainz genres for the AI tagger.', uses_limit: true},
+  {id: 'data_quality', label: 'Data Quality Report', desc: 'Coverage, missing fields, Deezer/preview counts, and nudge examples.', uses_limit: false},
+  {id: 'audit', label: 'Library Audit', desc: 'BPM, genre, plays, ratings, and duplicate summary.', uses_limit: false},
+];
 let playlists = [];
 let settings = [];
+let actionRunning = false;
+
+function buildActions() {
+  actionsGridEl.innerHTML = '';
+  for (const a of ACTIONS) {
+    const card = document.createElement('div');
+    card.className = 'action-card';
+    card.innerHTML = '<div class="label">' + esc(a.label) + '</div><div class="desc">' + esc(a.desc) + '</div>';
+    const b = document.createElement('button');
+    b.className = 'apply';
+    b.textContent = a.label;
+    b.onclick = () => runAction(a, b);
+    card.appendChild(b);
+    actionsGridEl.appendChild(card);
+  }
+}
+
+function setActionButtonsDisabled(disabled) {
+  for (const b of actionsGridEl.querySelectorAll('button')) b.disabled = disabled;
+}
+
+async function runAction(a) {
+  if (actionRunning) return;
+  const payload = {action: a.id};
+  if (a.uses_limit) {
+    const raw = actionLimitEl.value.trim();
+    if (raw !== '') payload.limit = Number(raw);
+  }
+  actionRunning = true;
+  setActionButtonsDisabled(true);
+  actionStatusEl.className = 'saved';
+  actionStatusEl.textContent = 'Running ' + a.label + '... (safe for Music; large fetches can take a minute)';
+  actionOutEl.style.display = 'block';
+  actionOutEl.textContent = 'Working...';
+  try {
+    const res = await fetch('/api/action', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    actionStatusEl.classList.toggle('err', !data.ok);
+    actionStatusEl.textContent = data.ok ? a.label + ' finished.' : (data.error || a.label + ' failed.');
+    actionOutEl.textContent = (data.output || data.error || '').trim() || '(no output)';
+  } catch (e) {
+    actionStatusEl.className = 'saved err';
+    actionStatusEl.textContent = 'Could not reach the server';
+    actionOutEl.textContent = String(e);
+  } finally {
+    actionRunning = false;
+    setActionButtonsDisabled(false);
+  }
+}
 
 function esc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -259,6 +339,7 @@ async function load() {
   }
 }
 load();
+buildActions();
 </script>
 </body>
 </html>
@@ -318,16 +399,94 @@ def child_env() -> dict:
     return env
 
 
-def _run_options(args: list[str]) -> subprocess.CompletedProcess:
+def _run_options(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
     """Run run.sh with a machine-readable subcommand, capturing
     stdout. The caller checks the return code and stdout."""
     return subprocess.run(
         ["bash", str(run_sh_path())] + args,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=timeout,
         env=child_env(),
     )
+
+
+# Allow-listed read-only-for-Music actions runnable from the Options page.
+ACTIONS: dict[str, dict[str, object]] = {
+    "fetch_reccobeats": {
+        "args": ["fetch-features", "--source", "reccobeats"],
+        "uses_limit": True,
+        "timeout": 600,
+    },
+    "fetch_preview": {
+        "args": ["fetch-features", "--source", "preview"],
+        "uses_limit": True,
+        "timeout": 600,
+    },
+    "fetch_deezer": {
+        "args": ["fetch-features", "--source", "deezer"],
+        "uses_limit": True,
+        "timeout": 600,
+    },
+    "fetch_overviews": {
+        "args": ["fetch-overviews"],
+        "uses_limit": True,
+        "timeout": 600,
+    },
+    "data_quality": {
+        "args": ["data-quality"],
+        "uses_limit": False,
+        "timeout": 120,
+    },
+    "audit": {
+        "args": ["audit"],
+        "uses_limit": False,
+        "timeout": 120,
+    },
+}
+
+
+def run_action(action_id: str, limit: object = None) -> dict:
+    """Run one allow-listed data/report action through run.sh.
+
+    Every action is read-only for Music playlists. Returns
+    {"ok": bool, "action": str, "output": str} (plus "error" on failure).
+    """
+    spec = ACTIONS.get(action_id)
+    if spec is None:
+        return {"ok": False, "error": f"unknown action: {action_id}"}
+    run_sh = run_sh_path()
+    if not run_sh.is_file():
+        return {"ok": False, "error": f"run.sh not found next to this module ({run_sh})"}
+    cmd = list(spec["args"])  # type: ignore[arg-type]
+    if spec["uses_limit"] and limit is not None and limit != "":
+        try:
+            if isinstance(limit, bool):
+                raise ValueError("bool is not a limit")
+            parsed = int(limit)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "limit must be a positive integer (1-10000)"}
+        if parsed < 1 or parsed > 10000:
+            return {"ok": False, "error": "limit must be between 1 and 10000"}
+        if action_id == "fetch_overviews":
+            cmd.append(str(parsed))
+        else:
+            cmd.extend(["--limit", str(parsed)])
+    try:
+        proc = _run_options(cmd, timeout=int(spec["timeout"]))  # type: ignore[arg-type]
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"{action_id} timed out"}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": f"could not run {action_id}: {exc}"}
+    output = ((proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")).strip()
+    if proc.returncode != 0:
+        return {
+            "ok": False,
+            "action": action_id,
+            "error": f"{action_id} failed (exit {proc.returncode})",
+            "output": output,
+        }
+    return {"ok": True, "action": action_id, "output": output}
 
 
 def read_state() -> dict:
@@ -539,7 +698,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler name
         path = self.path.split("?", 1)[0]
-        if path != "/api/settings":
+        if path not in ("/api/settings", "/api/action"):
             self._send_json({"ok": False, "error": "not found"}, status=404)
             return
         try:
@@ -553,6 +712,14 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(payload, dict):
             self._send_json({"ok": False, "error": "request body must be an object"}, status=400)
+            return
+        if path == "/api/action":
+            action_id = payload.get("action")
+            if not isinstance(action_id, str) or not action_id:
+                self._send_json({"ok": False, "error": "an action id is required"}, status=400)
+                return
+            result = run_action(action_id, payload.get("limit"))
+            self._send_json(result, status=200 if result.get("ok") else 422)
             return
         key = payload.get("key")
         if not isinstance(key, str) or not key:
