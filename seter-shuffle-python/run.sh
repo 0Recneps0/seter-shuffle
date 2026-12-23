@@ -2018,9 +2018,7 @@ options_state() {
   (
     local _m
     if [ -n "${ROOT:-}" ]; then
-      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-    elif [ -n "${PYTHONPATH:-}" ]; then
-      export PYTHONPATH
+      cd "$ROOT" || exit 1
     fi
     for _m in $(compgen -v OPTIONS_ || true); do
       case "$_m" in
@@ -2037,9 +2035,7 @@ options_set() {
   (
     local _m
     if [ -n "${ROOT:-}" ]; then
-      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-    elif [ -n "${PYTHONPATH:-}" ]; then
-      export PYTHONPATH
+      cd "$ROOT" || exit 1
     fi
     for _m in $(compgen -v OPTIONS_ || true); do
       case "$_m" in
@@ -2056,9 +2052,7 @@ options_page_overrides_json() {
   (
     local _m
     if [ -n "${ROOT:-}" ]; then
-      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-    elif [ -n "${PYTHONPATH:-}" ]; then
-      export PYTHONPATH
+      cd "$ROOT" || exit 1
     fi
     for _m in $(compgen -v OPTIONS_ || true); do
       case "$_m" in

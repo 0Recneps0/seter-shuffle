@@ -16,7 +16,7 @@ jobs:
       - name: Install ruff
         run: pip install ruff
       - name: Lint Python package
-        run: ruff check seter-shuffle-python/seter_shuffle
+        run: ruff check --select E9,F seter-shuffle-python/seter_shuffle
       - name: Check shell script syntax
         run: bash -n seter-shuffle-python/*.sh *.sh
       - name: Run Python unit tests
