@@ -1,18 +1,23 @@
-# SeTeR Shuffle, Python core (v3.5)
+# SeTeR Shuffle, Python core (v4.0)
 
-This tree is the v3.5 stable tree: Claude's v3.0.11
-candidate (bug fixes + optional AI tagging) merged 2026-11-20
-into the 2026-11-19 experimental staging. The v2.6
-AppleScript build on main is not edited by this tree; it is only
-disabled, by an explicit migration step, when the user runs the
+This tree is the **v4.0 stable tree**, promoted from `experimental`
+on 2026-12-23 on top of the v3.5 stable baseline (which merged
+Claude's v3.0.11 candidate into the 2026-11-19 experimental staging).
+It adds measured audio features (ReccoBeats, Apple/Deezer 30s preview
+analysis, Deezer panel-only metadata), full 25-option parity across
+`run.sh` and the local Options web page (with read-only Data & Fetch
+actions), Flow ordering speedups and compound-genre fixes, live progress
+logging, and the modularized `options.py` / `features_*` architecture.
+The v2.6 AppleScript build on `main` is not edited by this tree; it is
+only disabled, by an explicit migration step, when the user runs the
 one-click installer below.
 
-## One-click install or update (v3.5)
+## One-click install or update (v4.0)
 
 Download the stable zip, unzip it, double-click
 `SeTeR-Shuffle-Install.command` (or run `bash install-or-update.sh`),
 and answer yes once. That one confirmation installs or updates
-`~/Documents/SeTeRShufflePython` to v3.5, writes and loads the
+`~/Documents/SeTeRShufflePython` to v4.0, writes and loads the
 8:00 AM `com.seter.python.daily` plist, and switches the daily
 job from v2.6 to Python (migration), unless v2.6 is already
 disabled. Backups, logs, and Rediscover history are kept; the

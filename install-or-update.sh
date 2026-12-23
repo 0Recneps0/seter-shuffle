@@ -1,5 +1,5 @@
 #!/bin/bash
-# install-or-update.sh (SeTeR Shuffle v3.0.11, one-click install or update)
+# install-or-update.sh (SeTeR Shuffle v4.0, one-click install or update)
 #
 # Bash 3.2 note (macOS ships bash 3.2): this script contains NO
 # array expansions at all. The v3.0 build died on a default run
@@ -21,9 +21,9 @@
 #
 # One confirmation, then everything in order:
 #   1. Verify a real python3 (3.9+) exists.
-#   2. Install or update ~/Documents/SeTeRShufflePython to v3.0.11
-#      (differing files get a timestamped .bak first; backups, logs,
-#      and Rediscover history are never deleted).
+#   2. Install or update ~/Documents/SeTeRShufflePython to v4.0
+#      (differing files get a previous-versions copy first;
+#      backups, logs, and Rediscover history are never deleted).
 #   3. Write and load the 8:00 AM com.seter.python.daily plist.
 #   4. Run migrate-to-python.sh --dry-run, then --confirm, but
 #      ONLY if the v2.6 daily job (com.seter.daily) is still
@@ -91,7 +91,7 @@ MINUTE=""
 
 usage() {
   cat <<'EOF'
-SeTeR Shuffle v3.0.11 -- one-click install or update
+SeTeR Shuffle v4.0 -- one-click install or update
 
 Usage: bash install-or-update.sh [--yes] [--playlist NAME] [--hour H] [--minute M] [--force]
 
@@ -135,7 +135,7 @@ OLD_PLIST="$PLIST_DIR/com.seter.daily.plist"
 NEW_PLIST="$PLIST_DIR/com.seter.python.daily.plist"
 MARKER_FILE="$INSTALL_DIR/installed-version.txt"
 
-say "SeTeR Shuffle v3.0.11 -- one-click install or update"
+say "SeTeR Shuffle v4.0 -- one-click install or update"
 say ""
 if [ -f "$MARKER_FILE" ]; then
   say "Existing install found at $INSTALL_DIR (version: $(cat "$MARKER_FILE" 2>/dev/null || echo unknown)). This will update it in place."
@@ -167,8 +167,8 @@ fi
 # 2. Install or update, with the 8am schedule. --force is always
 # passed through here (the user already confirmed once in this
 # script), so an update from a 3.0-proposed or 3.0 install is
-# allowed; setup-python.sh still .bak's every differing file
-# first. Arguments are rebuilt with set -- / "$@" on purpose:
+# allowed; setup-python.sh still keeps a previous-versions copy
+# of every differing file first. Arguments are rebuilt with set -- / "$@" on purpose:
 # NO array is used anywhere in this script, because expanding an
 # empty array under set -u is an unbound-variable error on
 # macOS bash 3.2, which is exactly how the v3.0 default run died
@@ -180,7 +180,7 @@ set --
 [ -n "$MINUTE" ] && set -- "$@" --minute "$MINUTE"
 set -- "$@" --force
 say "Step 1 of 3: installing/updating into $INSTALL_DIR ..."
-bash "$SCRIPT_DIR/setup-python.sh" "$@" || die "setup-python.sh failed; nothing was migrated. Your previous install (if any) and v2.6 job are untouched except for any .bak files setup kept. Re-run this script after fixing the error above."
+bash "$SCRIPT_DIR/setup-python.sh" "$@" || die "setup-python.sh failed; nothing was migrated. Your previous install (if any) and v2.6 job are untouched except for any previous-version copies setup kept. Re-run this script after fixing the error above."
 say "ok install/update done"
 
 # 3a. Verify the install and the schedule before migrating.
@@ -207,7 +207,7 @@ if [ -f "$OLD_PLIST" ]; then
   die "Final check failed: v2.6 daily plist is still present; migration did not take effect. Rollback is available: bash $INSTALL_DIR/migrate-to-python.sh --rollback"
 fi
 say ""
-say "Done. SeTeR Shuffle v3.0.11 is installed and scheduled for 8:00 AM."
+say "Done. SeTeR Shuffle v4.0 is installed and scheduled for 8:00 AM."
 say "  Install: $INSTALL_DIR"
 say "  Daily job: com.seter.python.daily (8:00 AM)"
 say "  v2.6 daily job: disabled (script and backups kept; rollback: bash $INSTALL_DIR/migrate-to-python.sh --rollback)"
