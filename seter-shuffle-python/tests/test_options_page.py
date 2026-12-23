@@ -113,6 +113,18 @@ OPTION_FUNCS = [
     "options_set_rediscover_max_per_artist",
     "options_set_rediscover_cooldown_days",
     "options_set_rediscover_stale_days",
+    "options_ai_batch_size",
+    "options_set_ai_batch_size",
+    "options_shuffle_size",
+    "options_set_shuffle_size",
+    "options_rediscover_max",
+    "options_set_rediscover_max",
+    "options_sync_bar_on",
+    "options_set_sync_bar",
+    "options_selfheal_on",
+    "options_set_selfheal",
+    "options_sync_timeout_seconds",
+    "options_set_sync_timeout_seconds",
     "options_validate_number",
     "options_validate_blend",
     "options_env_note",
@@ -161,7 +173,7 @@ class OptionsStateTests(unittest.TestCase):
     def test_state_reports_all_19_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = _state_via_sh(Path(tmp))
-            self.assertEqual(len(state["settings"]), 19)
+            self.assertEqual(len(state["settings"]), 25)
             by_key = {e["key"]: e for e in state["settings"]}
             expected = {
                 "ai": False,
@@ -183,6 +195,12 @@ class OptionsStateTests(unittest.TestCase):
                 "rediscover_stale": 60,
                 "dedupe_match": "song",
                 "probe_max_age": 0,
+                "ai_batch_size": 20,
+                "shuffle_size": 0,
+                "rediscover_max": 500,
+                "sync_bar": True,
+                "daily_selfheal": True,
+                "sync_timeout": 900,
             }
             self.assertEqual(set(by_key), set(expected))
             for key, value in expected.items():
@@ -564,7 +582,7 @@ class OptionsPageServerTests(_ServerCase):
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertTrue(data["ok"])
-        self.assertEqual(len(data["settings"]), 19)
+        self.assertEqual(len(data["settings"]), 25)
         self.assertEqual(
             [s["key"] for s in data["settings"]],
             [s["key"] for s in _page.SETTINGS_SCHEMA],

@@ -70,6 +70,18 @@ SETTINGS_SCHEMA: tuple[dict[str, Any], ...] = (
         "env_var": "SETER_AI_MOOD_COST",
     },
     {
+        "key": "ai_batch_size",
+        "group": "AI + Flow",
+        "label": "AI batch size",
+        "desc": "How many songs AI tagging sends in one call to `fm`.",
+        "kind": "number",
+        "default": 20,
+        "min": 1,
+        "max": 50,
+        "step": 1,
+        "env_var": "SETER_AI_BATCH_SIZE",
+    },
+    {
         "key": "flow_size",
         "group": "AI + Flow",
         "label": "Flow size",
@@ -146,6 +158,18 @@ SETTINGS_SCHEMA: tuple[dict[str, Any], ...] = (
         "env_var": "SETER_ARTIST_SPACING",
     },
     {
+        "key": "shuffle_size",
+        "group": "Shuffle",
+        "label": "Shuffle size",
+        "desc": "Default song cap when shuffling the whole library. 0 = all songs.",
+        "kind": "number",
+        "default": 0,
+        "min": 0,
+        "max": 10000,
+        "step": 50,
+        "env_var": "SETER_SHUFFLE_SIZE",
+    },
+    {
         "key": "split_collabs",
         "group": "Shuffle",
         "label": "Split collabs",
@@ -174,6 +198,18 @@ SETTINGS_SCHEMA: tuple[dict[str, Any], ...] = (
         "max": 500,
         "step": 1,
         "env_var": "SETER_REDISCOVER_SIZE",
+    },
+    {
+        "key": "rediscover_max",
+        "group": "Rediscover",
+        "label": "Rediscover max",
+        "desc": "Upper cap on how many songs Rediscover can pick (for very large libraries).",
+        "kind": "number",
+        "default": 500,
+        "min": 5,
+        "max": 1000,
+        "step": 10,
+        "env_var": "SETER_REDISCOVER_MAX",
     },
     {
         "key": "rediscover_max_per_artist",
@@ -233,6 +269,36 @@ SETTINGS_SCHEMA: tuple[dict[str, Any], ...] = (
         "step": 1,
         "env_var": "SETER_PROBE_MAX_AGE_HOURS",
     },
+    {
+        "key": "sync_bar",
+        "group": "Daily + sync",
+        "label": "Post-daily sync bar",
+        "desc": "Watch the iCloud upload queue after a daily run finishes.",
+        "kind": "toggle",
+        "default": True,
+        "env_var": "SETER_NO_SYNC_BAR",
+    },
+    {
+        "key": "daily_selfheal",
+        "group": "Daily + sync",
+        "label": "Daily job self-heal",
+        "desc": "Reload the daily launchd job automatically on interactive runs if it is unloaded.",
+        "kind": "toggle",
+        "default": True,
+        "env_var": "SETER_NO_DAILY_SELFHEAL",
+    },
+    {
+        "key": "sync_timeout",
+        "group": "Daily + sync",
+        "label": "Sync bar timeout",
+        "desc": "Maximum seconds the post-daily sync bar waits before stopping.",
+        "kind": "number",
+        "default": 900,
+        "min": 60,
+        "max": 7200,
+        "step": 60,
+        "env_var": "SETER_SYNC_TIMEOUT_SECONDS",
+    },
 )
 
 SCHEMA_BY_KEY: dict[str, dict[str, Any]] = {
@@ -244,6 +310,7 @@ OPTION_ENV_VARS: tuple[str, ...] = (
     "SETER_AI",
     "SETER_AI_BLEND",
     "SETER_AI_MOOD_COST",
+    "SETER_AI_BATCH_SIZE",
     "SETER_AI_OVERVIEWS",
     "SETER_FLOW_SIZE",
     "SETER_FLOW_POOL_MAX",
@@ -252,7 +319,9 @@ OPTION_ENV_VARS: tuple[str, ...] = (
     "SETER_FLOW_SOURCE",
     "SETER_FLOW_TARGET",
     "SETER_ARTIST_SPACING",
+    "SETER_SHUFFLE_SIZE",
     "SETER_REDISCOVER_SIZE",
+    "SETER_REDISCOVER_MAX",
     "SETER_REDISCOVER_MAX_PER_ARTIST",
     "SETER_REDISCOVER_COOLDOWN_DAYS",
     "SETER_REDISCOVER_STALE_DAYS",
@@ -260,6 +329,9 @@ OPTION_ENV_VARS: tuple[str, ...] = (
     "SETER_SPLIT_COLLABS",
     "SETER_DEDUPE_MATCH",
     "SETER_PROBE_MAX_AGE_HOURS",
+    "SETER_NO_SYNC_BAR",
+    "SETER_NO_DAILY_SELFHEAL",
+    "SETER_SYNC_TIMEOUT_SECONDS",
 )
 
 # Storage & message metadata keyed by setting key.
@@ -293,6 +365,13 @@ _META: dict[str, dict[str, Any]] = {
         "marker": "OPTIONS_AI_MOOD_COST_ENV_SET",
         "name": "AI mood cost",
         "unit": "",
+    },
+    "ai_batch_size": {
+        "file": "ai-batch-size",
+        "storage": "int",
+        "marker": "OPTIONS_AI_BATCH_SIZE_ENV_SET",
+        "name": "AI batch size",
+        "unit": "songs",
     },
     "flow_size": {
         "file": "flow-size",
@@ -341,6 +420,13 @@ _META: dict[str, dict[str, Any]] = {
         "name": "Artist spacing",
         "unit": "",
     },
+    "shuffle_size": {
+        "file": "shuffle-size",
+        "storage": "int",
+        "marker": "OPTIONS_SHUFFLE_SIZE_ENV_SET",
+        "name": "Shuffle size",
+        "unit": "songs",
+    },
     "split_collabs": {
         "file": "split-collabs-enabled",
         "storage": "presence_on",
@@ -362,6 +448,13 @@ _META: dict[str, dict[str, Any]] = {
         "storage": "int",
         "marker": "OPTIONS_REDISCOVER_SIZE_ENV_SET",
         "name": "Rediscover size",
+        "unit": "songs",
+    },
+    "rediscover_max": {
+        "file": "rediscover-max",
+        "storage": "int",
+        "marker": "OPTIONS_REDISCOVER_MAX_ENV_SET",
+        "name": "Rediscover max",
         "unit": "songs",
     },
     "rediscover_max_per_artist": {
@@ -398,6 +491,29 @@ _META: dict[str, dict[str, Any]] = {
         "marker": None,
         "name": "Probe max age",
         "unit": "hours",
+    },
+    "sync_bar": {
+        "file": "sync-bar-off",
+        "storage": "presence_off_inverted_env",
+        "marker": "OPTIONS_NO_SYNC_BAR_ENV_SET",
+        "name": "Post-daily sync bar",
+        "on_msg": "Post-daily sync bar is now ON.",
+        "off_msg": "Post-daily sync bar is now OFF.",
+    },
+    "daily_selfheal": {
+        "file": "daily-selfheal-off",
+        "storage": "presence_off_inverted_env",
+        "marker": "OPTIONS_NO_DAILY_SELFHEAL_ENV_SET",
+        "name": "Daily job self-heal",
+        "on_msg": "Daily job self-heal is now ON.",
+        "off_msg": "Daily job self-heal is now OFF.",
+    },
+    "sync_timeout": {
+        "file": "sync-timeout-seconds",
+        "storage": "int",
+        "marker": "OPTIONS_SYNC_TIMEOUT_ENV_SET",
+        "name": "Sync bar timeout",
+        "unit": "seconds",
     },
 }
 
@@ -447,7 +563,7 @@ def validate_number(value: str, lo: int, hi: int) -> tuple[int, str]:
     if not value or not value.isascii() or not value.isdigit():
         return 2, ""
     cleaned = value.lstrip("0") or "0"
-    if len(cleaned) >= 5:
+    if len(cleaned) >= 6:
         return 1, ""
     num = int(cleaned)
     if num < lo or num > hi:
@@ -484,7 +600,7 @@ def _read_int_file(directory: Path, filename: str, default: int, lo: int, hi: in
     if not raw or not raw.isascii() or not raw.isdigit():
         return default
     cleaned = raw.lstrip("0") or "0"
-    if len(cleaned) >= 5:
+    if len(cleaned) >= 6:
         return hi
     num = int(cleaned)
     if num > hi:
@@ -543,6 +659,12 @@ def get_option_value(
             return True
         if flag in _FALSY:
             return False
+        return not (directory / meta["file"]).is_file()
+
+    if storage == "presence_off_inverted_env":
+        if locked:
+            flag = source.get(env_var, "").lower()
+            return flag not in _TRUTHY
         return not (directory / meta["file"]).is_file()
 
     if storage == "presence_on":
@@ -661,7 +783,12 @@ def set_option(
     filename = meta["file"]
 
     try:
-        if storage in ("presence_on", "presence_off", "flag_default_on"):
+        if storage in (
+            "presence_on",
+            "presence_off",
+            "presence_off_inverted_env",
+            "flag_default_on",
+        ):
             lowered = value.lower()
             if lowered in _TRUTHY:
                 turn_on = True
@@ -678,7 +805,7 @@ def set_option(
                         (base / filename).unlink()
                     except FileNotFoundError:
                         pass
-            elif storage == "presence_off":
+            elif storage in ("presence_off", "presence_off_inverted_env"):
                 base.mkdir(parents=True, exist_ok=True)
                 if turn_on:
                     try:

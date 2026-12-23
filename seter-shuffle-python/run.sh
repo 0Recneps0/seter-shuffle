@@ -730,7 +730,7 @@ options_read_int_file() {
     val="${val#0}"
   done
   case "$val" in
-    ?????*) printf '%s' "$hi"; return 0 ;;
+    ??????*) printf '%s' "$hi"; return 0 ;;
   esac
   if [ "$val" -gt "$hi" ]; then
     printf '%s' "$hi"
@@ -955,6 +955,92 @@ options_set_rediscover_cooldown_days() {
   return 1
 }
 
+options_ai_batch_size() {
+  options_read_int_file ai-batch-size 20 1 50
+}
+
+options_set_ai_batch_size() {
+  if options_write_file ai-batch-size "$1"; then export SETER_AI_BATCH_SIZE="$1"; return 0; fi
+  return 1
+}
+
+options_shuffle_size() {
+  options_read_int_file shuffle-size 0 0 10000
+}
+
+options_set_shuffle_size() {
+  if options_write_file shuffle-size "$1"; then export SETER_SHUFFLE_SIZE="$1"; return 0; fi
+  return 1
+}
+
+options_rediscover_max() {
+  options_read_int_file rediscover-max 500 5 1000
+}
+
+options_set_rediscover_max() {
+  if options_write_file rediscover-max "$1"; then export SETER_REDISCOVER_MAX="$1"; return 0; fi
+  return 1
+}
+
+options_sync_bar_on() {
+  if [ -n "${OPTIONS_NO_SYNC_BAR_ENV_SET:-}" ]; then
+    case "$(printf '%s' "${SETER_NO_SYNC_BAR:-}" | tr '[:upper:]' '[:lower:]')" in
+      1|true|yes|on) return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  [ ! -f "$(options_dir)/sync-bar-off" ]
+}
+
+options_set_sync_bar() {
+  local dir
+  dir="$(options_dir)"
+  if [ "$1" = "on" ]; then
+    mkdir -p "$dir" || return 1
+    rm -f "$dir/sync-bar-off"
+    export SETER_NO_SYNC_BAR=0
+  else
+    mkdir -p "$dir" || return 1
+    touch "$dir/sync-bar-off" || return 1
+    export SETER_NO_SYNC_BAR=1
+  fi
+  return 0
+}
+
+options_selfheal_on() {
+  if [ -n "${OPTIONS_NO_DAILY_SELFHEAL_ENV_SET:-}" ]; then
+    case "$(printf '%s' "${SETER_NO_DAILY_SELFHEAL:-}" | tr '[:upper:]' '[:lower:]')" in
+      1|true|yes|on) return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  [ ! -f "$(options_dir)/daily-selfheal-off" ]
+}
+
+options_set_selfheal() {
+  local dir
+  dir="$(options_dir)"
+  if [ "$1" = "on" ]; then
+    mkdir -p "$dir" || return 1
+    rm -f "$dir/daily-selfheal-off"
+    export SETER_NO_DAILY_SELFHEAL=0
+  else
+    mkdir -p "$dir" || return 1
+    touch "$dir/daily-selfheal-off" || return 1
+    export SETER_NO_DAILY_SELFHEAL=1
+  fi
+  return 0
+}
+
+options_sync_timeout_seconds() {
+  options_read_int_file sync-timeout-seconds 900 60 7200
+}
+
+options_set_sync_timeout_seconds() {
+  if options_write_file sync-timeout-seconds "$1"; then export SETER_SYNC_TIMEOUT_SECONDS="$1"; return 0; fi
+  return 1
+}
+
 options_set_rediscover_stale_days() {
   if options_write_file rediscover-stale-days "$1"; then export SETER_REDISCOVER_STALE_DAYS="$1"; return 0; fi
   return 1
@@ -974,7 +1060,7 @@ options_validate_number() {
     val="${val#0}"
   done
   case "$val" in
-    ?????*) return 1 ;;
+    ??????*) return 1 ;;
   esac
   if [ "$val" -lt "$lo" ] || [ "$val" -gt "$hi" ]; then
     return 1
@@ -1153,6 +1239,40 @@ load_persisted_options() {
   elif [ -f "$(options_dir)/dedupe-match" ]; then
     DEDUPE_MATCH="$(options_dedupe_match)"
   fi
+  if [ -n "${SETER_AI_BATCH_SIZE:-}" ]; then
+    OPTIONS_AI_BATCH_SIZE_ENV_SET=1
+  else
+    export SETER_AI_BATCH_SIZE="$(options_ai_batch_size)"
+  fi
+  if [ -n "${SETER_SHUFFLE_SIZE:-}" ]; then
+    OPTIONS_SHUFFLE_SIZE_ENV_SET=1
+  elif [ -f "$(options_dir)/shuffle-size" ]; then
+    local _ss
+    _ss="$(options_shuffle_size)"
+    if [ "$_ss" -gt 0 ]; then
+      export SETER_SHUFFLE_SIZE="$_ss"
+    fi
+  fi
+  if [ -n "${SETER_REDISCOVER_MAX:-}" ]; then
+    OPTIONS_REDISCOVER_MAX_ENV_SET=1
+  else
+    export SETER_REDISCOVER_MAX="$(options_rediscover_max)"
+  fi
+  if [ -n "${SETER_NO_SYNC_BAR:-}" ]; then
+    OPTIONS_NO_SYNC_BAR_ENV_SET=1
+  elif [ -f "$(options_dir)/sync-bar-off" ]; then
+    export SETER_NO_SYNC_BAR=1
+  fi
+  if [ -n "${SETER_NO_DAILY_SELFHEAL:-}" ]; then
+    OPTIONS_NO_DAILY_SELFHEAL_ENV_SET=1
+  elif [ -f "$(options_dir)/daily-selfheal-off" ]; then
+    export SETER_NO_DAILY_SELFHEAL=1
+  fi
+  if [ -n "${SETER_SYNC_TIMEOUT_SECONDS:-}" ]; then
+    OPTIONS_SYNC_TIMEOUT_ENV_SET=1
+  else
+    export SETER_SYNC_TIMEOUT_SECONDS="$(options_sync_timeout_seconds)"
+  fi
   return 0
 }
 load_persisted_options
@@ -1233,7 +1353,7 @@ daily_selfheal() {
 # SETER_SYNC_POLL_SECONDS, SETER_SYNC_TIMEOUT_SECONDS,
 # SETER_SYNC_SETTLE_SECONDS.
 sync_bar() {
-  if [ -n "${SETER_NO_SYNC_BAR:-}" ]; then
+  if [ "${SETER_NO_SYNC_BAR:-}" = "1" ]; then
     echo "sync bar skipped (SETER_NO_SYNC_BAR=1); check with ./run.sh sync-status"
     return 0
   fi
@@ -2657,8 +2777,11 @@ menu_options() {
   local overviews_state
   local ai_blend ai_mood_cost flow_size flow_pool flow_source flow_target
   local flow_shape flow_skip_recent
-  local artist_spacing rediscover_size rediscover_max_per_artist
+  local artist_spacing rediscover_size rediscover_max rediscover_max_per_artist
   local rediscover_cooldown rediscover_stale probe_age
+  local ai_batch_size shuffle_size sync_bar_state selfheal_state sync_timeout
+  local ai_note split_note batch_note shuffle_size_note red_max_cap_note
+  local sync_bar_note selfheal_note sync_timeout_note
   local new_val valid_rc env_note flow_source_note flow_target_note picked_lower
   local next_shape
   local blend_note mood_note size_note pool_note spacing_note shape_note
@@ -2670,6 +2793,12 @@ menu_options() {
     if options_overviews_on; then overviews_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else overviews_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_split_collabs_on; then split_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else split_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_featuring_on; then featuring_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else featuring_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    if options_sync_bar_on; then sync_bar_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else sync_bar_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    if options_selfheal_on; then selfheal_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else selfheal_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    ai_batch_size="$(options_ai_batch_size)"
+    shuffle_size="$(options_shuffle_size)"
+    rediscover_max="$(options_rediscover_max)"
+    sync_timeout="$(options_sync_timeout_seconds)"
     dedupe_state="$(options_dedupe_match)"
     ai_blend="$(options_ai_blend)"
     ai_mood_cost="$(options_ai_mood_cost)"
@@ -2714,12 +2843,22 @@ menu_options() {
     red_stale_note="$(options_env_note SETER_REDISCOVER_STALE_DAYS OPTIONS_REDISCOVER_STALE_DAYS_ENV_SET)"
     feat_note="$(options_env_note SETER_FEATURING_SAME_ARTIST OPTIONS_FEATURING_ENV_SET)"
     dedupe_note="$(options_env_note SETER_DEDUPE_MATCH OPTIONS_DEDUPE_ENV_SET)"
+    ai_note=""
+    if options_ai_env_set; then ai_note=" ${C_DIM_YELLOW:-}(env SETER_AI=${SETER_AI:-} wins)${C_RESET:-}"; fi
+    split_note="$(options_env_note SETER_SPLIT_COLLABS OPTIONS_SPLIT_ENV_SET)"
+    batch_note="$(options_env_note SETER_AI_BATCH_SIZE OPTIONS_AI_BATCH_SIZE_ENV_SET)"
+    shuffle_size_note="$(options_env_note SETER_SHUFFLE_SIZE OPTIONS_SHUFFLE_SIZE_ENV_SET)"
+    red_max_cap_note="$(options_env_note SETER_REDISCOVER_MAX OPTIONS_REDISCOVER_MAX_ENV_SET)"
+    sync_bar_note="$(options_env_note SETER_NO_SYNC_BAR OPTIONS_NO_SYNC_BAR_ENV_SET)"
+    selfheal_note="$(options_env_note SETER_NO_DAILY_SELFHEAL OPTIONS_NO_DAILY_SELFHEAL_ENV_SET)"
+    sync_timeout_note="$(options_env_note SETER_SYNC_TIMEOUT_SECONDS OPTIONS_SYNC_TIMEOUT_ENV_SET)"
     printf '\n%s\n' "${C_BOLD:-}Options${C_RESET:-}"
     printf '%s\n' "${C_BOLD:-}  AI + Flow${C_RESET:-}"
-    printf '  AI tagging for Flow: %s\n' "$ai_state"
+    printf '  AI tagging for Flow: %s%s\n' "$ai_state" "$ai_note"
     printf '  Song overviews for AI: %s%s\n' "$overviews_state" "$overviews_note"
     printf '  AI blend: %s%s%s (0-1)%s\n' "${C_CYAN:-}" "$ai_blend" "${C_RESET:-}" "$blend_note"
     printf '  AI mood cost: %s%s%s (0-10, 0 = moods do not steer Flow)%s\n' "${C_CYAN:-}" "$ai_mood_cost" "${C_RESET:-}" "$mood_note"
+    printf '  AI batch size: %s%s%s songs (1-50)%s\n' "${C_CYAN:-}" "$ai_batch_size" "${C_RESET:-}" "$batch_note"
     printf '  Flow size: %s%s%s songs (10-200)%s\n' "${C_CYAN:-}" "$flow_size" "${C_RESET:-}" "$size_note"
     printf '  Flow pool: %s%s%s songs (0-1000, 0 = no cap)%s\n' "${C_CYAN:-}" "$flow_pool" "${C_RESET:-}" "$pool_note"
     printf '  Flow shape: %s%s%s (arc/rise/fall/wave)%s\n' "${C_CYAN:-}" "$flow_shape" "${C_RESET:-}" "$shape_note"
@@ -2728,16 +2867,22 @@ menu_options() {
     printf '  Flow target: %s%s\n' "$flow_target" "$flow_target_note"
     printf '%s\n' "${C_BOLD:-}  Shuffle${C_RESET:-}"
     printf '  Artist spacing: %s%s%s (1-5, 1 = just not back-to-back)%s\n' "${C_CYAN:-}" "$artist_spacing" "${C_RESET:-}" "$spacing_note"
-    printf '  Split collabs: %s\n' "$split_state"
+    printf '  Shuffle size: %s%s%s songs (0-10000, 0 = all songs)%s\n' "${C_CYAN:-}" "$shuffle_size" "${C_RESET:-}" "$shuffle_size_note"
+    printf '  Split collabs: %s%s\n' "$split_state" "$split_note"
     printf '  "Feat." counts as same artist: %s%s\n' "$featuring_state" "$feat_note"
     printf '%s\n' "${C_BOLD:-}  Rediscover${C_RESET:-}"
     printf '  Size: %s%s%s songs (5-500)%s\n' "${C_CYAN:-}" "$rediscover_size" "${C_RESET:-}" "$red_size_note"
+    printf '  Max: %s%s%s songs (5-1000)%s\n' "${C_CYAN:-}" "$rediscover_max" "${C_RESET:-}" "$red_max_cap_note"
     printf '  Max per artist: %s%s%s (0-10, 0 = no limit)%s\n' "${C_CYAN:-}" "$rediscover_max_per_artist" "${C_RESET:-}" "$red_max_note"
     printf '  Cooldown: %s%s%s days (0-90, 0 = off)%s\n' "${C_CYAN:-}" "$rediscover_cooldown" "${C_RESET:-}" "$red_cool_note"
     printf '  Stale after: %s%s%s days (7-365)%s\n' "${C_CYAN:-}" "$rediscover_stale" "${C_RESET:-}" "$red_stale_note"
     printf '%s\n' "${C_BOLD:-}  Dedupe + probes${C_RESET:-}"
     printf '  Dedupe match: %s%s%s (song = artist + title; id = track ID only)%s\n' "${C_CYAN:-}" "$dedupe_state" "${C_RESET:-}" "$dedupe_note"
     printf '  Probe max age: %s%s%s hours (0-40, 0 = probe every day)%s\n' "${C_CYAN:-}" "$probe_age" "${C_RESET:-}" "$env_note"
+    printf '%s\n' "${C_BOLD:-}  Daily + sync${C_RESET:-}"
+    printf '  Post-daily sync bar: %s%s\n' "$sync_bar_state" "$sync_bar_note"
+    printf '  Daily job self-heal: %s%s\n' "$selfheal_state" "$selfheal_note"
+    printf '  Sync bar timeout: %s%s%s seconds (60-7200)%s\n' "${C_CYAN:-}" "$sync_timeout" "${C_RESET:-}" "$sync_timeout_note"
     printf '  (AI tagging needs sudo fm license once + ai-selftest before Flow uses it.)\n'
     printf '\n%s\n' "${C_BOLD_CYAN:-}  1) Toggle AI tagging${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  2) Set AI blend (0.0-1.0)${C_RESET:-}"
@@ -2758,6 +2903,12 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  17) Cycle Flow shape (arc/rise/fall/wave)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  18) Set Flow skip recent (0-90 days, 0 = off)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  19) Toggle song overviews for AI tagging${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  20) Set AI batch size (1-50 songs)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  21) Set shuffle size (0-10000, 0 = all songs)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  22) Set Rediscover max (5-1000 songs)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  23) Toggle post-daily sync bar${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  24) Toggle daily job self-heal${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  25) Set sync bar timeout (60-7200 seconds)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
     printf 'Choice: '
     read -r choice || return 0
@@ -2915,6 +3066,36 @@ menu_options() {
         else
           options_set_overviews on && echo "Song overviews for AI tagging are now ON."
         fi
+        ;;
+      20)
+        menu_options_set_value 'AI batch size (1-50 songs): ' 1 50 'AI batch size' OPTIONS_AI_BATCH_SIZE_ENV_SET SETER_AI_BATCH_SIZE options_validate_number options_set_ai_batch_size songs
+        ;;
+      21)
+        menu_options_set_value 'Shuffle size (0-10000, 0 = all songs): ' 0 10000 'Shuffle size' OPTIONS_SHUFFLE_SIZE_ENV_SET SETER_SHUFFLE_SIZE options_validate_number options_set_shuffle_size songs
+        ;;
+      22)
+        menu_options_set_value 'Rediscover max (5-1000 songs): ' 5 1000 'Rediscover max' OPTIONS_REDISCOVER_MAX_ENV_SET SETER_REDISCOVER_MAX options_validate_number options_set_rediscover_max songs
+        ;;
+      23)
+        if [ -n "${OPTIONS_NO_SYNC_BAR_ENV_SET:-}" ]; then
+          echo "Post-daily sync bar is set by SETER_NO_SYNC_BAR=$SETER_NO_SYNC_BAR in the environment; unset it to use the menu setting."
+        elif options_sync_bar_on; then
+          options_set_sync_bar off && echo "Post-daily sync bar is now OFF."
+        else
+          options_set_sync_bar on && echo "Post-daily sync bar is now ON."
+        fi
+        ;;
+      24)
+        if [ -n "${OPTIONS_NO_DAILY_SELFHEAL_ENV_SET:-}" ]; then
+          echo "Daily job self-heal is set by SETER_NO_DAILY_SELFHEAL=$SETER_NO_DAILY_SELFHEAL in the environment; unset it to use the menu setting."
+        elif options_selfheal_on; then
+          options_set_selfheal off && echo "Daily job self-heal is now OFF."
+        else
+          options_set_selfheal on && echo "Daily job self-heal is now ON."
+        fi
+        ;;
+      25)
+        menu_options_set_value 'Sync bar timeout (60-7200 seconds): ' 60 7200 'Sync bar timeout' OPTIONS_SYNC_TIMEOUT_ENV_SET SETER_SYNC_TIMEOUT_SECONDS options_validate_number options_set_sync_timeout_seconds seconds
         ;;
       0|q|quit)
         return 0
