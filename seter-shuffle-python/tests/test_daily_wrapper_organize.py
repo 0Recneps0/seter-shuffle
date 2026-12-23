@@ -242,7 +242,7 @@ class OrganizeTests(unittest.TestCase):
     def test_setup_organizes_old_baks_during_install(self) -> None:
         # A differing run.sh plus a loose .bak from an older
         # install: installing must bucket both, not leave .baks.
-        (self.install / "installed-version.txt").write_text("3.5\n", encoding="utf-8")
+        (self.install / "installed-version.txt").write_text("4.0\n", encoding="utf-8")
         (self.install / "run.sh").write_text("# installed old run\n", encoding="utf-8")
         (self.install / "daily.sh.bak-20261120-120000").write_text("# old daily\n", encoding="utf-8")
         env = {
