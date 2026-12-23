@@ -99,8 +99,10 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from .features_deezer import (
+    _DEEZER_FEAT,
     LookupFailed,
     deezer_lookup,
+    deezer_preview_lookup,
     fetch_deezer,
 )
 from .features_dsp import (
@@ -190,6 +192,7 @@ __all__ = [
     "analyze_pcm",
     "decode_audio",
     "deezer_lookup",
+    "deezer_preview_lookup",
     "default_decode_runner",
     "default_http_get",
     "default_http_get_bytes",
@@ -320,23 +323,27 @@ def fetch_previews(
     today: str | None = None,
     log: Callable[[str], None] | None = None,
     analyzer: Callable[[str | Path], "SourceFeature | None"] | None = None,
+    deezer_fallback: bool = False,
 ) -> dict[str, int]:
-    """Fetch + analyze Apple 30s previews, strict match only.
+    """Fetch + analyze 30s previews (iTunes Search, optional Deezer fallback).
 
     One iTunes Search call per song at about 20/min, so this is the
     slow source: --limit caps attempted songs (not just successes,
     so a run of misses cannot turn a small cap into a marathon)
-    for chunked backfills. Stops after 3 consecutive search/HTTP
-    failures so an offline or rate-limited run fails fast instead of
-    hammering iTunes. A song with no strict match or no preview is
-    counted separately and keeps whatever other sources it has.
+    for chunked backfills. Strips `(feat. ...)` from the search query
+    (strict matching still checks the full track title). Fresh
+    recorded misses are skipped unless refresh; real misses are
+    recorded for 90 days (never network/API errors). Stops after 3
+    consecutive search/HTTP failures so an offline or rate-limited
+    run fails fast instead of hammering iTunes.
     Never raises per song.
     """
     get = http_get or default_http_get
     get_bytes = http_get_bytes or default_http_get_bytes
     doze = sleep or time.sleep
+    checked_on = _today(today)
     stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
-             "no_match": 0, "skipped": 0}
+             "no_match": 0, "skipped": 0, "misses_recorded": 0}
     seen: set[str] = set()
     unique_tracks: list[Track] = []
     for track in tracks:
@@ -349,7 +356,13 @@ def fetch_previews(
         for t in unique_tracks
         if t.artist.strip()
         and t.name.strip()
-        and (refresh or not store.has_source(t, "apple_preview"))
+        and (
+            refresh
+            or (
+                not store.has_source(t, "apple_preview")
+                and not store.miss_active(t, "apple_preview", checked_on)
+            )
+        )
     )
     to_try = (
         min(eligible_to_try, limit)
@@ -358,13 +371,16 @@ def fetch_previews(
     )
     if log is not None:
         cached_now = sum(
-            1 for t in unique_tracks if store.has_source(t, "apple_preview")
+            1
+            for t in unique_tracks
+            if store.has_source(t, "apple_preview")
+            or store.miss_active(t, "apple_preview", checked_on)
         )
         eta_min = max(1, round(to_try * _ITUNES_DELAY / 60)) if to_try else 0
         eta_note = f"~{eta_min} min at ~20/min; " if to_try else ""
         log(
             f"apple preview: {to_try} songs to check "
-            f"({eta_note}{cached_now} already cached)"
+            f"({eta_note}{cached_now} already cached or fresh miss)"
         )
     attempted = 0
     failures_in_a_row = 0
@@ -374,7 +390,10 @@ def fetch_previews(
         if not track.artist.strip() or not track.name.strip():
             stats["skipped"] += 1
             continue
-        if not refresh and store.has_source(track, "apple_preview"):
+        if not refresh and (
+            store.has_source(track, "apple_preview")
+            or store.miss_active(track, "apple_preview", checked_on)
+        ):
             stats["cached"] += 1
             continue
         if limit is not None and attempted >= limit:
@@ -385,9 +404,10 @@ def fetch_previews(
             doze(_ITUNES_DELAY)
         first = False
         search_failed = False
+        search_name = " ".join(_DEEZER_FEAT.sub("", track.name).split()) or track.name
         try:
             query = urllib.parse.urlencode({
-                "term": f"{track.artist} {track.name}",
+                "term": f"{track.artist} {search_name}",
                 "media": "music", "entity": "song",
                 "limit": 10, "country": "US",
             })
@@ -421,8 +441,40 @@ def fetch_previews(
             continue
         failures_in_a_row = 0
         match = strict_itunes_match(track, results if isinstance(results, list) else [])
-        if match is None:
+        preview_url: str | None = None
+        preview_ext = ".m4a"
+        provenance: dict[str, object] = {}
+        deezer_error = False
+        if match is not None:
+            preview_url = str(match["previewUrl"])
+            provenance = {
+                "preview_provider": "itunes",
+                "itunes_track_id": match.get("trackId"),
+                "collection": match.get("collectionName"),
+                "genre": match.get("primaryGenreName"),
+            }
+        elif deezer_fallback:
+            try:
+                dz_url, dz_prov = deezer_preview_lookup(
+                    track, http_get=get, sleep=doze
+                )
+            except LookupFailed as exc:
+                deezer_error = True
+                dz_url, dz_prov = None, {}
+                if log is not None:
+                    log(
+                        f"deezer preview fallback failed for "
+                        f"{track.artist} - {track.name}: {exc}"
+                    )
+            if dz_url is not None:
+                preview_url = dz_url
+                preview_ext = ".mp3"
+                provenance = dz_prov
+        if preview_url is None:
             stats["no_match"] += 1
+            if not deezer_error:
+                store.put_miss(track, "apple_preview", checked_on, reason="no_match")
+                stats["misses_recorded"] += 1
             if log is not None:
                 log(
                     f"preview [{attempted}/{to_try}]: "
@@ -431,12 +483,10 @@ def fetch_previews(
             continue
         feature = None
         try:
-            status, audio = get_bytes(
-                str(match["previewUrl"]), {"User-Agent": _USER_AGENT}
-            )
+            status, audio = get_bytes(preview_url, {"User-Agent": _USER_AGENT})
             if status == 200 and audio:
                 with tempfile.TemporaryDirectory() as tmp:
-                    preview_path = Path(tmp) / "preview.m4a"
+                    preview_path = Path(tmp) / f"preview{preview_ext}"
                     preview_path.write_bytes(audio)
                     if analyzer is not None:
                         feature = analyzer(preview_path)
@@ -444,12 +494,8 @@ def fetch_previews(
                         feature = analyze_audio_file(
                             preview_path,
                             source="apple_preview",
-                            provenance={
-                                "itunes_track_id": match.get("trackId"),
-                                "collection": match.get("collectionName"),
-                                "genre": match.get("primaryGenreName"),
-                            },
-                            today=_today(today),
+                            provenance=provenance,
+                            today=checked_on,
                         )
         except Exception as exc:
             if log is not None:
@@ -466,6 +512,7 @@ def fetch_previews(
         if store.put_source(track, feature, force=refresh):
             stats["fetched"] += 1
             if log is not None:
+                provider = str(provenance.get("preview_provider") or "itunes")
                 energy_txt = (
                     f"{feature.energy:.0f}"
                     if feature.energy is not None
@@ -473,7 +520,8 @@ def fetch_previews(
                 )
                 log(
                     f"preview [{attempted}/{to_try}]: "
-                    f"{track.artist} - {track.name} -> energy {energy_txt}"
+                    f"{track.artist} - {track.name} -> energy {energy_txt} "
+                    f"({provider})"
                 )
         else:
             stats["skipped"] += 1
