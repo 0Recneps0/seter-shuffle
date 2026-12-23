@@ -339,7 +339,11 @@ def _settings_from(args: argparse.Namespace) -> Settings:
             if getattr(args, "rediscover_min", None) is not None
             else _env_int("SETER_REDISCOVER_SIZE", 5, 500, base.rediscover_min)
         ),
-        "rediscover_max": args.rediscover_max,
+        "rediscover_max": (
+            args.rediscover_max
+            if getattr(args, "rediscover_max", None) is not None
+            else _env_int("SETER_REDISCOVER_MAX", 5, 1000, base.rediscover_max)
+        ),
         "stale_days": (
             args.stale_days
             if getattr(args, "stale_days", None) is not None
@@ -392,7 +396,11 @@ def _settings_from(args: argparse.Namespace) -> Settings:
             if getattr(args, "ai_mood_cost", None) is not None
             else _env_int("SETER_AI_MOOD_COST", 0, 10, base.ai_mood_cost)
         ),
-        "ai_batch_size": getattr(args, "ai_batch_size", None),
+        "ai_batch_size": (
+            args.ai_batch_size
+            if getattr(args, "ai_batch_size", None) is not None
+            else _env_int("SETER_AI_BATCH_SIZE", 1, 50, base.ai_batch_size)
+        ),
         "ai_overviews": (
             args.ai_overviews
             if getattr(args, "ai_overviews", None) is not None
