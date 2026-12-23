@@ -6,4 +6,4 @@ dump; it never touches the Music app itself. The AppleScript bridge in
 part that still needs a Mac to verify.
 """
 
-__version__ = "3.0.11"
+__version__ = "4.0"

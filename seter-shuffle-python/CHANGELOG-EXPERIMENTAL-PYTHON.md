@@ -1,11 +1,33 @@
 # Experimental changelog, Python core
 
-This file tracks the Python build. Version 3.5 (2026-11-21) is the
-first stable Python release, promoted from experimental
-exp-2026-11-21.1 at Spencer's request ("push it to full release
-3.5"). Earlier experimental builds were prereleases only, never
-auto-installed, and never merged into main as stable. The v2.6
-AppleScript build is untouched by this tree.
+This file tracks the Python build. Version **4.0** (2026-12-23) is
+the current stable Python release, promoted from `experimental` to
+`main`. Version 3.5 (2026-11-21) was the first stable Python release,
+promoted from experimental exp-2026-11-21.1 at Spencer's request
+("push it to full release 3.5"). Earlier experimental builds were
+prereleases only, never auto-installed, and never merged into main
+as stable. The v2.6 AppleScript build is untouched by this tree.
+
+## 2026-12-23 — Stable release v4.0
+
+Promoted `experimental` to `main` as full release **v4.0**
+(`seter-shuffle-python-v4.0.zip`, PR #7 + CI fix `93146e45`, merged
+as `a2f7371e`). Includes everything from `exp-2026-12-22.3` plus:
+- Cleanup and refactors (PR #1): extracted `seter_shuffle/options.py`
+  (bash 3.2-safe), split `song_features.py` into `features_store.py`,
+  `features_dsp.py`, and `features_deezer.py`, split `cli._run()`,
+  cleared `dump-library.applescript` properties, fixed missing
+  `datetime` import in `rediscover.py`, added incremental checkpoints
+  and search-failure circuit breaker, added GitHub Actions CI.
+- Colon-path fix in `run.sh` and pinned `ruff --select E9,F` (PR #2).
+- Complete 25-option parity across `options.py`, `options_page.py`,
+  `cli.py`, and `run.sh` (PR #3).
+- Read-only **Data & Fetch** actions panel in Options UI and main menu
+  choices 12 & 13 in `run.sh` (PR #4).
+- Live flushed progress and ETA logging for `fetch-features` (PR #5).
+- `deezer_preview_lookup()` fallback for Apple previews, `(feat. ...)`
+  query stripping, and 90-day genuine-miss caching (PR #6).
+- Version bump `3.5` -> `4.0` across scripts, UI, and tests (PR #7).
 
 ## 2026-12-22 — EXPERIMENTAL exp-2026-12-22.3: Flow speedup, genre fix, Deezer panel source (not a stable release)
 
