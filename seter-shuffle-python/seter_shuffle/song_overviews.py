@@ -64,7 +64,7 @@ MUSICBRAINZ_BASE = os.environ.get(
     "SETER_OVERVIEW_MUSICBRAINZ_BASE", "https://musicbrainz.org/ws/2/"
 )
 
-_USER_AGENT = "SeTeRShuffle/3.5 (experimental; local Apple Music helper)"
+_USER_AGENT = "SeTeRShuffle/4.0 (local Apple Music helper)"
 _WIKI_DELAY = 0.5   # polite pause between Wikipedia requests
 _MB_DELAY = 1.0     # MusicBrainz asks for at most one request per second
 _VIBE_MAX_CHARS = 700
