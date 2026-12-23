@@ -19,7 +19,6 @@ bootstrap/load creates the loaded marker, like the real thing).
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -186,7 +185,27 @@ class DailySelfhealTests(unittest.TestCase):
     def test_no_launchctl_means_silent_skip(self) -> None:
         self.write_plist()
         env = dict(self.env)
-        env["PATH"] = os.environ["PATH"]  # no stub launchctl anywhere
+        # Build a PATH without launchctl so this test behaves identically
+        # on macOS (where /bin/launchctl exists) and Linux, and never
+        # invokes the host's real launchctl.
+        filtered_dirs = []
+        for idx, entry in enumerate(os.environ["PATH"].split(os.pathsep)):
+            if not entry or not os.path.isdir(entry):
+                continue
+            if os.path.exists(os.path.join(entry, "launchctl")):
+                mirror = Path(self.tmp.name) / f"nolctl_bin_{idx}"
+                mirror.mkdir(exist_ok=True)
+                for name in os.listdir(entry):
+                    if name == "launchctl":
+                        continue
+                    target = os.path.join(entry, name)
+                    link = mirror / name
+                    if not link.exists():
+                        os.symlink(target, link)
+                filtered_dirs.append(str(mirror))
+            else:
+                filtered_dirs.append(entry)
+        env["PATH"] = os.pathsep.join(filtered_dirs)
         result = _run(self.install / "run.sh", ["organize"], env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("daily self-heal", self.run_log())

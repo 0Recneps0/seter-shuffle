@@ -2014,333 +2014,61 @@ fi
 # Playlist names are the only values that can carry quotes; a
 # name with a newline cannot reach here (the getters read one
 # line), so the five escapes cover every real value.
-options_json_escape() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
-  printf '%s' "$s"
-}
-
-# Print one setting as a JSON object (no trailing newline):
-# $1 = key, $2 = JSON value literal (true/false, a number, or
-# an already-quoted string), $3 = env var name, $4 = 1 when an
-# env var set before this process started overrides the file.
-options_state_entry() {
-  local key="$1" value="$2" env_var="$3" locked="$4"
-  if [ "$locked" = "1" ]; then
-    printf '{"key":"%s","value":%s,"env_locked":true,"env_var":"%s","env_value":"%s"}' \
-      "$key" "$value" "$env_var" "$(options_json_escape "${!env_var:-}")"
-  else
-    printf '{"key":"%s","value":%s,"env_locked":false,"env_var":"%s"}' \
-      "$key" "$value" "$env_var"
-  fi
-}
-
-# 1 when the named OPTIONS_*_ENV_SET marker is set, else 0.
-options_state_locked() {
-  if [ -n "${!1:-}" ]; then printf '1'; else printf '0'; fi
-}
-
-# Print all 19 settings as one JSON object on stdout, nothing
-# else: {"settings": [{"key", "value", "env_locked", "env_var",
-# "env_value" (only when locked)}...]}. Toggles are booleans,
-# numbers are numbers, enums and playlists are strings. The
-# getters already clamp and default, so a missing or garbage
-# file reads as its default here exactly as in the menu.
 options_state() {
-  local entries="" value locked
-  if options_ai_on; then value="true"; else value="false"; fi
-  if options_ai_env_set; then locked=1; else locked=0; fi
-  entries="$(options_state_entry ai "$value" SETER_AI "$locked")"
-  if options_overviews_on; then value="true"; else value="false"; fi
-  entries="$entries,$(options_state_entry ai_overviews "$value" SETER_AI_OVERVIEWS "$(options_state_locked OPTIONS_AI_OVERVIEWS_ENV_SET)")"
-  entries="$entries,$(options_state_entry ai_blend "$(options_ai_blend)" SETER_AI_BLEND "$(options_state_locked OPTIONS_AI_BLEND_ENV_SET)")"
-  entries="$entries,$(options_state_entry ai_mood_cost "$(options_ai_mood_cost)" SETER_AI_MOOD_COST "$(options_state_locked OPTIONS_AI_MOOD_COST_ENV_SET)")"
-  entries="$entries,$(options_state_entry flow_size "$(options_flow_size)" SETER_FLOW_SIZE "$(options_state_locked OPTIONS_FLOW_SIZE_ENV_SET)")"
-  entries="$entries,$(options_state_entry flow_pool "$(options_flow_pool_max)" SETER_FLOW_POOL_MAX "$(options_state_locked OPTIONS_FLOW_POOL_MAX_ENV_SET)")"
-  entries="$entries,$(options_state_entry flow_shape "\"$(options_json_escape "$(options_flow_shape)")\"" SETER_FLOW_SHAPE "$(options_state_locked OPTIONS_FLOW_SHAPE_ENV_SET)")"
-  entries="$entries,$(options_state_entry flow_skip_recent "$(options_flow_skip_recent_days)" SETER_FLOW_SKIP_RECENT_DAYS "$(options_state_locked OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET)")"
-  entries="$entries,$(options_state_entry flow_source "\"$(options_json_escape "$(options_flow_source)")\"" SETER_FLOW_SOURCE "$(options_state_locked OPTIONS_FLOW_SOURCE_ENV_SET)")"
-  entries="$entries,$(options_state_entry flow_target "\"$(options_json_escape "$(options_flow_target)")\"" SETER_FLOW_TARGET "$(options_state_locked OPTIONS_FLOW_TARGET_ENV_SET)")"
-  entries="$entries,$(options_state_entry artist_spacing "$(options_artist_spacing)" SETER_ARTIST_SPACING "$(options_state_locked OPTIONS_ARTIST_SPACING_ENV_SET)")"
-  if options_split_collabs_on; then value="true"; else value="false"; fi
-  entries="$entries,$(options_state_entry split_collabs "$value" SETER_SPLIT_COLLABS "$(options_state_locked OPTIONS_SPLIT_ENV_SET)")"
-  if options_featuring_on; then value="true"; else value="false"; fi
-  entries="$entries,$(options_state_entry featuring "$value" SETER_FEATURING_SAME_ARTIST "$(options_state_locked OPTIONS_FEATURING_ENV_SET)")"
-  entries="$entries,$(options_state_entry rediscover_size "$(options_rediscover_size)" SETER_REDISCOVER_SIZE "$(options_state_locked OPTIONS_REDISCOVER_SIZE_ENV_SET)")"
-  entries="$entries,$(options_state_entry rediscover_max_per_artist "$(options_rediscover_max_per_artist)" SETER_REDISCOVER_MAX_PER_ARTIST "$(options_state_locked OPTIONS_REDISCOVER_MAX_PER_ARTIST_ENV_SET)")"
-  entries="$entries,$(options_state_entry rediscover_cooldown "$(options_rediscover_cooldown_days)" SETER_REDISCOVER_COOLDOWN_DAYS "$(options_state_locked OPTIONS_REDISCOVER_COOLDOWN_DAYS_ENV_SET)")"
-  entries="$entries,$(options_state_entry rediscover_stale "$(options_rediscover_stale_days)" SETER_REDISCOVER_STALE_DAYS "$(options_state_locked OPTIONS_REDISCOVER_STALE_DAYS_ENV_SET)")"
-  entries="$entries,$(options_state_entry dedupe_match "\"$(options_json_escape "$(options_dedupe_match)")\"" SETER_DEDUPE_MATCH "$(options_state_locked OPTIONS_DEDUPE_ENV_SET)")"
-  if [ -n "${SETER_PROBE_MAX_AGE_HOURS:-}" ]; then locked=1; else locked=0; fi
-  entries="$entries,$(options_state_entry probe_max_age "$(options_probe_max_age)" SETER_PROBE_MAX_AGE_HOURS "$locked")"
-  printf '{"settings":[%s]}\n' "$entries"
-}
-
-# Print the env-wins refusal for options-set: $1 = env var name,
-# $2 = display name. The menu prints the same sentence without
-# the ERROR prefix.
-options_set_env_locked() {
-  local env_name="$1" name="$2"
-  printf 'ERROR %s is set by %s=%s in the environment; unset it to use the menu setting.\n' "$name" "$env_name" "${!env_name:-}"
-}
-
-# Toggle one Options value for the page: $1 = value, $2 = display
-# name, $3 = setter, $4 = arg for on, $5 = arg for off, $6 = ON
-# message, $7 = OFF message. Prints OK/ERROR, returns 0/1.
-options_set_toggle() {
-  local value="$1" name="$2" setter="$3" on_arg="$4" off_arg="$5" on_msg="$6" off_msg="$7"
-  case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
-    1|true|yes|on)
-      if "$setter" "$on_arg"; then printf 'OK %s\n' "$on_msg"; return 0; fi
-      printf 'ERROR could not save %s; unchanged.\n' "$name"
-      return 1
-      ;;
-    0|false|no|off)
-      if "$setter" "$off_arg"; then printf 'OK %s\n' "$off_msg"; return 0; fi
-      printf 'ERROR could not save %s; unchanged.\n' "$name"
-      return 1
-      ;;
-    *)
-      printf 'ERROR %s must be on or off.\n' "$name"
-      return 1
-      ;;
-  esac
-}
-
-# Validate and save one numeric Options value for the page:
-# $1 = value, $2 = low, $3 = high, $4 = display name,
-# $5 = validator, $6 = setter, $7 = unit (may be empty). Same
-# validators and setters the menu uses, same messages with an
-# OK/ERROR prefix instead of a prompt. Prints OK/ERROR, 0/1.
-options_set_number() {
-  local value="$1" lo="$2" hi="$3" name="$4" validator="$5" setter="$6" unit="${7:-}"
-  local new_val valid_rc
-  new_val="$("$validator" "$value" "$lo" "$hi")"
-  valid_rc=$?
-  if [ "$valid_rc" -eq 0 ]; then
-    if "$setter" "$new_val"; then
-      if [ -n "$unit" ]; then
-        printf 'OK %s is now %s %s.\n' "$name" "$new_val" "$unit"
-      else
-        printf 'OK %s is now %s.\n' "$name" "$new_val"
-      fi
-      return 0
+  (
+    local _m
+    if [ -n "${ROOT:-}" ]; then
+      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+    elif [ -n "${PYTHONPATH:-}" ]; then
+      export PYTHONPATH
     fi
-    printf 'ERROR could not save %s; unchanged.\n' "$name"
-    return 1
-  elif [ "$valid_rc" -eq 2 ]; then
-    printf 'ERROR not a number %s-%s; %s unchanged.\n' "$lo" "$hi" "$name"
-    return 1
-  else
-    printf 'ERROR %s must be %s-%s; %s unchanged.\n' "$name" "$lo" "$hi" "$name"
-    return 1
-  fi
+    for _m in $(compgen -v OPTIONS_ || true); do
+      case "$_m" in
+        OPTIONS_*_ENV_SET)
+          if [ -n "${!_m:-}" ]; then export "$_m"; fi
+          ;;
+      esac
+    done
+    exec "${PY:-python3}" -m seter_shuffle.options state
+  )
 }
 
-# Apply one Options change from the HTML page: $1 = key,
-# $2 = value. Validates with the same validators the menu
-# uses, refuses when an env var set before this process started
-# overrides the file, and writes through the same setters the
-# menu uses, so the page and the menu can never disagree.
-# Prints one line, OK <message> or ERROR <message>, and
-# returns 0/1. Stdout is machine-readable: only that line.
 options_set() {
-  local key="${1:-}" value="${2:-}" trimmed lower
-  case "$key" in
-    ai)
-      if options_ai_env_set; then options_set_env_locked SETER_AI "AI tagging"; return 1; fi
-      options_set_toggle "$value" "AI tagging" options_set_ai on off "AI tagging is now ON." "AI tagging is now OFF."
-      return $?
-      ;;
-    ai_overviews)
-      if options_overviews_env_set; then options_set_env_locked SETER_AI_OVERVIEWS "Song overviews"; return 1; fi
-      options_set_toggle "$value" "Song overviews" options_set_overviews on off "Song overviews for AI tagging are now ON." "Song overviews for AI tagging are now OFF."
-      return $?
-      ;;
-    ai_blend)
-      if [ -n "${OPTIONS_AI_BLEND_ENV_SET:-}" ]; then options_set_env_locked SETER_AI_BLEND "AI blend"; return 1; fi
-      options_set_number "$value" 0.0 1.0 "AI blend" options_validate_blend options_set_ai_blend ""
-      return $?
-      ;;
-    ai_mood_cost)
-      if [ -n "${OPTIONS_AI_MOOD_COST_ENV_SET:-}" ]; then options_set_env_locked SETER_AI_MOOD_COST "AI mood cost"; return 1; fi
-      options_set_number "$value" 0 10 "AI mood cost" options_validate_number options_set_ai_mood_cost ""
-      return $?
-      ;;
-    flow_size)
-      if [ -n "${OPTIONS_FLOW_SIZE_ENV_SET:-}" ]; then options_set_env_locked SETER_FLOW_SIZE "Flow size"; return 1; fi
-      options_set_number "$value" 10 200 "Flow size" options_validate_number options_set_flow_size songs
-      return $?
-      ;;
-    flow_pool)
-      if [ -n "${OPTIONS_FLOW_POOL_MAX_ENV_SET:-}" ]; then options_set_env_locked SETER_FLOW_POOL_MAX "Flow pool"; return 1; fi
-      options_set_number "$value" 0 1000 "Flow pool" options_validate_number options_set_flow_pool_max songs
-      return $?
-      ;;
-    flow_shape)
-      if [ -n "${OPTIONS_FLOW_SHAPE_ENV_SET:-}" ]; then options_set_env_locked SETER_FLOW_SHAPE "Flow shape"; return 1; fi
-      lower="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r')"
-      case "$lower" in
-        arc|rise|fall|wave)
-          if options_set_flow_shape "$lower"; then printf 'OK Flow shape is now %s.\n' "$lower"; return 0; fi
-          printf 'ERROR could not save Flow shape; unchanged.\n'
-          return 1
-          ;;
-        *)
-          printf 'ERROR Flow shape must be one of arc, rise, fall, wave.\n'
-          return 1
+  (
+    local _m
+    if [ -n "${ROOT:-}" ]; then
+      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+    elif [ -n "${PYTHONPATH:-}" ]; then
+      export PYTHONPATH
+    fi
+    for _m in $(compgen -v OPTIONS_ || true); do
+      case "$_m" in
+        OPTIONS_*_ENV_SET)
+          if [ -n "${!_m:-}" ]; then export "$_m"; fi
           ;;
       esac
-      ;;
-    flow_skip_recent)
-      if [ -n "${OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET:-}" ]; then options_set_env_locked SETER_FLOW_SKIP_RECENT_DAYS "Flow skip recent"; return 1; fi
-      options_set_number "$value" 0 90 "Flow skip recent" options_validate_number options_set_flow_skip_recent_days days
-      return $?
-      ;;
-    flow_source)
-      if [ -n "${OPTIONS_FLOW_SOURCE_ENV_SET:-}" ]; then options_set_env_locked SETER_FLOW_SOURCE "Flow source"; return 1; fi
-      trimmed="$(printf '%s' "$value" | sed 's/[[:space:]]*$//')"
-      lower="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r')"
-      if [ -z "$lower" ]; then
-        printf 'ERROR Flow source needs a playlist name.\n'
-        return 1
-      fi
-      if [ "$lower" = "library" ]; then trimmed="library"; fi
-      if options_set_flow_source "$trimmed"; then
-        if [ "$trimmed" = "library" ]; then printf 'OK Flow source is now the whole library.\n'; else printf 'OK Flow source is now "%s".\n' "$trimmed"; fi
-        return 0
-      fi
-      printf 'ERROR could not save Flow source; unchanged.\n'
-      return 1
-      ;;
-    flow_target)
-      if [ -n "${OPTIONS_FLOW_TARGET_ENV_SET:-}" ]; then options_set_env_locked SETER_FLOW_TARGET "Flow target"; return 1; fi
-      trimmed="$(printf '%s' "$value" | sed 's/[[:space:]]*$//')"
-      if [ -z "$(printf '%s' "$trimmed" | tr -d ' \t\r')" ]; then
-        printf 'ERROR Flow target needs a playlist name.\n'
-        return 1
-      fi
-      if options_set_flow_target "$trimmed"; then printf 'OK Flow target is now "%s".\n' "$trimmed"; return 0; fi
-      printf 'ERROR could not save Flow target; unchanged.\n'
-      return 1
-      ;;
-    artist_spacing)
-      if [ -n "${OPTIONS_ARTIST_SPACING_ENV_SET:-}" ]; then options_set_env_locked SETER_ARTIST_SPACING "Artist spacing"; return 1; fi
-      options_set_number "$value" 1 5 "Artist spacing" options_validate_number options_set_artist_spacing ""
-      return $?
-      ;;
-    split_collabs)
-      if [ -n "${OPTIONS_SPLIT_ENV_SET:-}" ]; then options_set_env_locked SETER_SPLIT_COLLABS "Split collabs"; return 1; fi
-      options_set_toggle "$value" "Split collabs" options_set_split_collabs on off "Split collabs is now ON." "Split collabs is now OFF."
-      return $?
-      ;;
-    featuring)
-      if [ -n "${OPTIONS_FEATURING_ENV_SET:-}" ]; then options_set_env_locked SETER_FEATURING_SAME_ARTIST "\"Feat.\" counts as same artist"; return 1; fi
-      options_set_toggle "$value" "\"Feat.\" counts as same artist" options_set_featuring 1 0 "\"Feat.\" counts as same artist is now ON." "\"Feat.\" counts as same artist is now OFF."
-      return $?
-      ;;
-    rediscover_size)
-      if [ -n "${OPTIONS_REDISCOVER_SIZE_ENV_SET:-}" ]; then options_set_env_locked SETER_REDISCOVER_SIZE "Rediscover size"; return 1; fi
-      options_set_number "$value" 5 500 "Rediscover size" options_validate_number options_set_rediscover_size songs
-      return $?
-      ;;
-    rediscover_max_per_artist)
-      if [ -n "${OPTIONS_REDISCOVER_MAX_PER_ARTIST_ENV_SET:-}" ]; then options_set_env_locked SETER_REDISCOVER_MAX_PER_ARTIST "Max per artist"; return 1; fi
-      options_set_number "$value" 0 10 "Max per artist" options_validate_number options_set_rediscover_max_per_artist ""
-      return $?
-      ;;
-    rediscover_cooldown)
-      if [ -n "${OPTIONS_REDISCOVER_COOLDOWN_DAYS_ENV_SET:-}" ]; then options_set_env_locked SETER_REDISCOVER_COOLDOWN_DAYS "Rediscover cooldown"; return 1; fi
-      options_set_number "$value" 0 90 "Rediscover cooldown" options_validate_number options_set_rediscover_cooldown_days days
-      return $?
-      ;;
-    rediscover_stale)
-      if [ -n "${OPTIONS_REDISCOVER_STALE_DAYS_ENV_SET:-}" ]; then options_set_env_locked SETER_REDISCOVER_STALE_DAYS "Stale after"; return 1; fi
-      options_set_number "$value" 7 365 "Stale after" options_validate_number options_set_rediscover_stale_days days
-      return $?
-      ;;
-    dedupe_match)
-      if [ -n "${OPTIONS_DEDUPE_ENV_SET:-}" ]; then options_set_env_locked SETER_DEDUPE_MATCH "Dedupe match"; return 1; fi
-      lower="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r')"
-      case "$lower" in
-        song|id)
-          if options_set_dedupe_match "$lower"; then printf 'OK Dedupe match is now %s.\n' "$lower"; return 0; fi
-          printf 'ERROR could not save Dedupe match; unchanged.\n'
-          return 1
-          ;;
-        *)
-          printf 'ERROR Dedupe match must be song or id.\n'
-          return 1
-          ;;
-      esac
-      ;;
-    probe_max_age)
-      if [ -n "${SETER_PROBE_MAX_AGE_HOURS:-}" ]; then options_set_env_locked SETER_PROBE_MAX_AGE_HOURS "Probe max age"; return 1; fi
-      options_set_number "$value" 0 40 "Probe max age" options_validate_number options_write_probe_max_age hours
-      return $?
-      ;;
-    *)
-      printf 'ERROR unknown setting: %s.\n' "$key"
-      return 1
-      ;;
-  esac
+    done
+    exec "${PY:-python3}" -m seter_shuffle.options set "${1:-}" "${2:-}"
+  )
 }
 
-# JSON object of the option env vars the user set before this
-# process started (the OPTIONS_*_ENV_SET markers recorded by
-# load_persisted_options), for the options page server: the
-# server scrubs every SETER_* option var from the environment
-# it hands to run.sh children (its own env carries the values
-# load_persisted_options exported from the files), then re-adds
-# only these, so an env override still wins and still shows as
-# locked on the page, while a file value never masquerades as
-# one. Empty object when nothing was set in the environment.
-# Keep the var list in sync with OPTION_ENV_VARS in
-# seter_shuffle/options_page.py.
 options_page_overrides_json() {
-  local first=1 pair env_name marker locked
-  printf '{'
-  for pair in \
-    "SETER_AI|" \
-    "SETER_AI_BLEND|OPTIONS_AI_BLEND_ENV_SET" \
-    "SETER_AI_MOOD_COST|OPTIONS_AI_MOOD_COST_ENV_SET" \
-    "SETER_AI_OVERVIEWS|OPTIONS_AI_OVERVIEWS_ENV_SET" \
-    "SETER_FLOW_SIZE|OPTIONS_FLOW_SIZE_ENV_SET" \
-    "SETER_FLOW_POOL_MAX|OPTIONS_FLOW_POOL_MAX_ENV_SET" \
-    "SETER_FLOW_SHAPE|OPTIONS_FLOW_SHAPE_ENV_SET" \
-    "SETER_FLOW_SKIP_RECENT_DAYS|OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET" \
-    "SETER_FLOW_SOURCE|OPTIONS_FLOW_SOURCE_ENV_SET" \
-    "SETER_FLOW_TARGET|OPTIONS_FLOW_TARGET_ENV_SET" \
-    "SETER_ARTIST_SPACING|OPTIONS_ARTIST_SPACING_ENV_SET" \
-    "SETER_REDISCOVER_SIZE|OPTIONS_REDISCOVER_SIZE_ENV_SET" \
-    "SETER_REDISCOVER_MAX_PER_ARTIST|OPTIONS_REDISCOVER_MAX_PER_ARTIST_ENV_SET" \
-    "SETER_REDISCOVER_COOLDOWN_DAYS|OPTIONS_REDISCOVER_COOLDOWN_DAYS_ENV_SET" \
-    "SETER_REDISCOVER_STALE_DAYS|OPTIONS_REDISCOVER_STALE_DAYS_ENV_SET" \
-    "SETER_FEATURING_SAME_ARTIST|OPTIONS_FEATURING_ENV_SET" \
-    "SETER_SPLIT_COLLABS|OPTIONS_SPLIT_ENV_SET" \
-    "SETER_DEDUPE_MATCH|OPTIONS_DEDUPE_ENV_SET" \
-    "SETER_PROBE_MAX_AGE_HOURS|" ; do
-    env_name="${pair%%|*}"
-    marker="${pair#*|}"
-    locked=0
-    if [ -z "$marker" ]; then
-      case "$env_name" in
-        SETER_AI) if options_ai_env_set; then locked=1; fi ;;
-        SETER_PROBE_MAX_AGE_HOURS) if [ -n "${SETER_PROBE_MAX_AGE_HOURS:-}" ]; then locked=1; fi ;;
+  (
+    local _m
+    if [ -n "${ROOT:-}" ]; then
+      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+    elif [ -n "${PYTHONPATH:-}" ]; then
+      export PYTHONPATH
+    fi
+    for _m in $(compgen -v OPTIONS_ || true); do
+      case "$_m" in
+        OPTIONS_*_ENV_SET)
+          if [ -n "${!_m:-}" ]; then export "$_m"; fi
+          ;;
       esac
-    elif [ -n "${!marker:-}" ]; then
-      locked=1
-    fi
-    if [ "$locked" = "1" ]; then
-      if [ "$first" = "1" ]; then first=0; else printf ','; fi
-      printf '"%s":"%s"' "$env_name" "$(options_json_escape "${!env_name:-}")"
-    fi
-  done
-  printf '}'
+    done
+    exec "${PY:-python3}" -m seter_shuffle.options overrides
+  )
 }
 
 if [ "$CMD" = "options-state" ]; then
@@ -3968,11 +3696,17 @@ case "$CMD" in
     # with $3 as its cap. Deezer never runs as part of the default.
     log "fetch-features (no Music changes)"
     if [ "${2:-}" = "deezer" ]; then
-      if [ -n "${3:-}" ]; then
+      if [ "${3:-}" != "" ] && [ "${3#-}" != "$3" ]; then
+        shift 2
+        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer "$@" || exit 1
+      elif [ -n "${3:-}" ]; then
         step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer --limit "$3" || exit 1
       else
         step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer || exit 1
       fi
+    elif [ "${2:-}" != "" ] && [ "${2#-}" != "$2" ]; then
+      shift
+      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" "$@" || exit 1
     elif [ -n "${2:-}" ]; then
       step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --limit "$2" || exit 1
     else

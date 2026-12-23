@@ -22,8 +22,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from seter_shuffle.manifest import manifest_lines, write_library_manifest
-from seter_shuffle.tracks import Track, load_library
+from seter_shuffle.manifest import manifest_lines
+from seter_shuffle.tracks import load_library
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "sample-library.json"

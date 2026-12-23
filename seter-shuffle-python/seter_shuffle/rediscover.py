@@ -70,7 +70,7 @@ from __future__ import annotations
 import bisect
 import math
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Sequence
 

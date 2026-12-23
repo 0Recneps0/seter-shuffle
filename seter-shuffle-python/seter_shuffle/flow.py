@@ -321,6 +321,11 @@ _FALLBACK_GENRE_NUDGE: dict[int, int] = {
 _GENRE_OVERRIDES: tuple[tuple[str, int], ...] = (
     ("alternative rap", 2), ("alternative hip", 2), ("alternative r&b", 2),
     ("alternative folk", 5), ("alternative country", 5), ("dancehall", 10),
+    ("alternative dance", 3), ("alternative electronic", 3),
+    ("alternative soul", 4), ("alternative jazz", 4),
+    ("lo-fi hip-hop", 6), ("lo-fi hip hop", 6),
+    ("lofi hip-hop", 6), ("lofi hip hop", 6),
+    ("pop country", 5),
 )
 
 

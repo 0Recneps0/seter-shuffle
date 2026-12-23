@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main, experimental]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install ruff
+      - name: Lint Python package
+        run: ruff check seter-shuffle-python/seter_shuffle
+      - name: Check shell script syntax
+        run: bash -n seter-shuffle-python/*.sh *.sh
+      - name: Run Python unit tests
+        working-directory: seter-shuffle-python
+        run: python3 -m unittest discover -s tests

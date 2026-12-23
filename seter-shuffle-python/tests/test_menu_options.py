@@ -46,7 +46,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
@@ -482,8 +481,13 @@ class NoArgMenuTests(unittest.TestCase):
             env = dict(os.environ)
             env["HOME"] = str(tmp)
             env["SETER_AI_DIR"] = str(tmp)
+            cmd = (
+                ["script", "-q", "/dev/null", "bash", str(RUN_SH)]
+                if os.uname().sysname == "Darwin"
+                else ["script", "-qec", f"bash {RUN_SH}", "/dev/null"]
+            )
             proc = subprocess.run(
-                ["script", "-qec", f"bash {RUN_SH}", "/dev/null"],
+                cmd,
                 input="0\n",
                 capture_output=True,
                 text=True,

@@ -32,7 +32,6 @@ BRIDGE = ROOT / "bridge"
 sys.path.insert(0, str(ROOT))
 
 from seter_shuffle.cli import main as cli_main  # noqa: E402
-from seter_shuffle.tracks import Track  # noqa: E402
 from seter_shuffle.validate import validate_order_file  # noqa: E402
 
 

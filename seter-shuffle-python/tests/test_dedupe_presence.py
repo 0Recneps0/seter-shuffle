@@ -20,7 +20,6 @@ Consequences asserted here:
   passes, a missing song fails, a leftover duplicate fails.
 """
 
-import re
 import unittest
 from pathlib import Path
 

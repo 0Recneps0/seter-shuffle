@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from seter_shuffle.ai_tags import (
-    AiUnavailable,
     FlowTagger,
     FmClient,
     TagCache,

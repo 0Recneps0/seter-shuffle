@@ -228,6 +228,23 @@ on run argv
 	on error
 		error "dump-library: dump file at " & outPath & " is empty after writing; refusing to hand a bad dump downstream." number 1
 	end try
+	set my cPID to {}
+	set my cName to {}
+	set my cArtist to {}
+	set my cAlbum to {}
+	set my cGenre to {}
+	set my cPlays to {}
+	set my cPlayed to {}
+	set my cAdded to {}
+	set my cBPM to {}
+	set my cDur to {}
+	set my cYear to {}
+	set my cSkips to {}
+	set my cRating to {}
+	set my cFav to {}
+	set my cDis to {}
+	set my cEn to {}
+	set my cOut to {}
 	return "dumped " & n & " songs to " & outPath
 end run
 

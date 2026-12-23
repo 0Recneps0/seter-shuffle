@@ -17,7 +17,6 @@ and these tests say so instead of pretending otherwise.
 from __future__ import annotations
 
 import json
-import re
 import sys
 import tempfile
 import unittest

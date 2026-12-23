@@ -76,8 +76,10 @@ if TYPE_CHECKING:
 _SUBGENRES: tuple[tuple[str, int], ...] = (
     # Nudges are DELTAS from the genre-group nudge flow.py already
     # applies, not absolute energies: shoegaze sits in the rock
-    # group (+8) but reads far calmer, so -8; trap matches no
-    # group at all (0), so its +5 is the whole prior. Subgenres
+    # group (+8) but reads far calmer, so -8. "trap" matches group 2
+    # (+5) via the "rap" substring in flow.py, so its +3 brings it
+    # to +8 total (matching high-energy hip-hop/rock without
+    # double-counting to +10). Subgenres
     # the group already prices correctly (ambient, worship,
     # reggaeton, punk) are deliberately absent: listing them
     # would double-count.
@@ -86,7 +88,7 @@ _SUBGENRES: tuple[tuple[str, int], ...] = (
     ("neo-soul", -3), ("contemporary r&b", -4), ("quiet storm", -6),
     ("indie folk", -4), ("singer-songwriter", -5), ("acoustic", -8),
     ("jazz rap", -4), ("cloud rap", -3), ("emo rap", -2),
-    ("boom bap", 2), ("trap", 5), ("drill", 6), ("phonk", 7),
+    ("boom bap", 2), ("trap", 3), ("drill", 6), ("phonk", 7),
     ("crunk", 3), ("hyphy", 3), ("bounce", 3),
     ("hyperpop", 4), ("synth-pop", 3), ("synthpop", 3),
     ("dance-pop", 2), ("teen pop", 2), ("k-pop", 2), ("j-pop", 2),

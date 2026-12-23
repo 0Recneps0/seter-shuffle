@@ -120,7 +120,7 @@ class FlowArcChartTests(unittest.TestCase):
                 "played_count": 0,
                 "rating": 0,
             })
-        from seter_shuffle.tracks import Track, track_from_dict
+        from seter_shuffle.tracks import track_from_dict
 
         ordered, energies, _eligible = prepare_flow(
             [track_from_dict(r) for r in tracks],

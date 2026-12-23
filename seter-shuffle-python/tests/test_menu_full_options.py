@@ -1041,8 +1041,13 @@ class BannerColorTests(unittest.TestCase):
             env = dict(os.environ)
             env["HOME"] = str(tmp)
             env["SETER_AI_DIR"] = str(tmp)
+            cmd = (
+                ["script", "-q", "/dev/null", "bash", str(RUN_SH), "menu"]
+                if os.uname().sysname == "Darwin"
+                else ["script", "-qec", f"bash {RUN_SH} menu", "/dev/null"]
+            )
             proc = subprocess.run(
-                ["script", "-qec", f"bash {RUN_SH} menu", "/dev/null"],
+                cmd,
                 input="0\n",
                 capture_output=True,
                 text=True,

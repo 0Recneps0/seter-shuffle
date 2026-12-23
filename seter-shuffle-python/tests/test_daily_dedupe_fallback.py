@@ -26,7 +26,6 @@ manifest already exists so the daily run never touches osascript.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import subprocess
