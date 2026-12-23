@@ -250,6 +250,11 @@ def fetch_reccobeats(
             stats["skipped"] += 1
             continue
         pending.append((track, spotify_id))
+    if log is not None:
+        log(
+            f"reccobeats: {len(pending)} songs to fetch "
+            f"({stats['cached']} cached, {stats['no_match']} no Spotify match)"
+        )
     for i in range(0, len(pending), _RECCO_BATCH):
         batch = pending[i : i + _RECCO_BATCH]
         ids = ",".join(sid for _t, sid in batch)
@@ -267,11 +272,14 @@ def fetch_reccobeats(
             if isinstance(item, dict):
                 href = str(item.get("href") or "")
                 by_spotify[href.rstrip("/").rsplit("/", 1)[-1]] = item
+        batch_fetched = 0
+        batch_failed = 0
         for track, spotify_id in batch:
             raw = by_spotify.get(spotify_id)
             energy = _num(raw.get("energy")) if raw else None
             if raw is None or energy is None:
                 stats["failed"] += 1
+                batch_failed += 1
                 continue
             feature = SourceFeature(
                 source="reccobeats",
@@ -286,8 +294,16 @@ def fetch_reccobeats(
             )
             if store.put_source(track, feature, force=refresh):
                 stats["fetched"] += 1
+                batch_fetched += 1
             else:
                 stats["skipped"] += 1
+        if log is not None:
+            done = min(i + _RECCO_BATCH, len(pending))
+            log(
+                f"reccobeats [{done}/{len(pending)}]: "
+                f"+{batch_fetched} fetched, {batch_failed} missing "
+                f"(total {stats['fetched']} fetched)"
+            )
         if i + _RECCO_BATCH < len(pending):
             doze(_RECCO_DELAY)
     return stats
@@ -328,6 +344,28 @@ def fetch_previews(
             continue
         seen.add(track.persistent_id)
         unique_tracks.append(track)
+    eligible_to_try = sum(
+        1
+        for t in unique_tracks
+        if t.artist.strip()
+        and t.name.strip()
+        and (refresh or not store.has_source(t, "apple_preview"))
+    )
+    to_try = (
+        min(eligible_to_try, limit)
+        if limit is not None
+        else eligible_to_try
+    )
+    if log is not None:
+        cached_now = sum(
+            1 for t in unique_tracks if store.has_source(t, "apple_preview")
+        )
+        eta_min = max(1, round(to_try * _ITUNES_DELAY / 60)) if to_try else 0
+        eta_note = f"~{eta_min} min at ~20/min; " if to_try else ""
+        log(
+            f"apple preview: {to_try} songs to check "
+            f"({eta_note}{cached_now} already cached)"
+        )
     attempted = 0
     failures_in_a_row = 0
     first = True
@@ -385,6 +423,11 @@ def fetch_previews(
         match = strict_itunes_match(track, results if isinstance(results, list) else [])
         if match is None:
             stats["no_match"] += 1
+            if log is not None:
+                log(
+                    f"preview [{attempted}/{to_try}]: "
+                    f"{track.artist} - {track.name} -> no strict match"
+                )
             continue
         feature = None
         try:
@@ -414,9 +457,24 @@ def fetch_previews(
             feature = None
         if feature is None:
             stats["failed"] += 1
+            if log is not None:
+                log(
+                    f"preview [{attempted}/{to_try}]: "
+                    f"{track.artist} - {track.name} -> preview failed"
+                )
             continue
         if store.put_source(track, feature, force=refresh):
             stats["fetched"] += 1
+            if log is not None:
+                energy_txt = (
+                    f"{feature.energy:.0f}"
+                    if feature.energy is not None
+                    else "n/a"
+                )
+                log(
+                    f"preview [{attempted}/{to_try}]: "
+                    f"{track.artist} - {track.name} -> energy {energy_txt}"
+                )
         else:
             stats["skipped"] += 1
     return stats

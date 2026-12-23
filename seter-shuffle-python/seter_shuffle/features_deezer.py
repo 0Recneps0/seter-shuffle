@@ -389,6 +389,29 @@ def fetch_deezer(
             ),
         )
     ]
+    eligible_to_try = sum(
+        1
+        for t in ordered
+        if t.artist.strip()
+        and t.name.strip()
+        and (
+            refresh
+            or (
+                not store.has_source(t, "deezer")
+                and not store.miss_active(t, "deezer", checked_on)
+            )
+        )
+    )
+    to_try = (
+        min(eligible_to_try, limit)
+        if limit is not None
+        else eligible_to_try
+    )
+    if log is not None:
+        log(
+            f"deezer: {to_try} songs to check "
+            "(panel-only, favorites/most-played first)"
+        )
     attempted = 0
     failures_in_a_row = 0
     for position, track in enumerate(ordered):
@@ -432,15 +455,29 @@ def fetch_deezer(
                 stats["ambiguous"] += 1
                 if log is not None:
                     log(
-                        f"deezer match ambiguous for {track.artist} - "
-                        f"{track.name}: strict candidates disagree on "
-                        "bpm/gain, refused"
+                        f"deezer [{attempted}/{to_try}]: {track.artist} - "
+                        f"{track.name} -> ambiguous (strict candidates "
+                        "disagree on bpm/gain, refused)"
                     )
+            elif log is not None:
+                log(
+                    f"deezer [{attempted}/{to_try}]: "
+                    f"{track.artist} - {track.name} -> {reason}"
+                )
             store.put_miss(track, "deezer", checked_on, reason=reason)
             stats["misses_recorded"] += 1
             continue
         if store.put_source(track, feature, force=refresh):
             stats["fetched"] += 1
+            if log is not None:
+                bpm = feature.raw.get("bpm")
+                gain = feature.raw.get("gain")
+                bpm_txt = f"{bpm:.0f}" if isinstance(bpm, (int, float)) else "n/a"
+                gain_txt = f"{gain:.1f}" if isinstance(gain, (int, float)) else "n/a"
+                log(
+                    f"deezer [{attempted}/{to_try}]: {track.artist} - "
+                    f"{track.name} -> bpm {bpm_txt}, gain {gain_txt} dB"
+                )
         else:
             stats["skipped"] += 1
     return stats
