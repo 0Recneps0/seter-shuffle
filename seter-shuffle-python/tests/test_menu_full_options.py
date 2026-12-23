@@ -1,11 +1,11 @@
 """Tests for the v3.0.11 exp 2026-11-20.6 Options page: the submenu
-now lists everything Spencer might want to change (16 entries,
+now lists everything Spencer might want to change (19 entries,
 grouped), and run.sh got a colored ASCII banner for the main menu.
 
 Design, so the tests pin the right contract:
 
   * Options (menu choice 8), grouped display with current values,
-    then numbered choices 1-16, 0 back:
+    then numbered choices 1-19, 0 back:
       1  AI tagging for Flow (toggle, already existed)
       2  AI blend, 0.0-1.0, default 0.6 (SETER_AI_BLEND, ai-blend)
       3  AI mood cost, 0-10, default 4 (SETER_AI_MOOD_COST, ai-mood-cost)
@@ -32,6 +32,14 @@ Design, so the tests pin the right contract:
       15 Probe max age (already existed)
       16 Dedupe match, song/id toggle, default song
          (SETER_DEDUPE_MATCH, dedupe-match holding "song" or "id")
+      17 Flow shape (arc/rise/fall/wave cycle, default arc,
+         SETER_FLOW_SHAPE, flow-shape)
+      18 Flow skip recent, 0-90 days, default 0 = off
+         (SETER_FLOW_SKIP_RECENT_DAYS, flow-skip-recent-days)
+      19 Song overviews for AI tagging (toggle, default ON,
+         SETER_AI_OVERVIEWS, ai-overviews-off marker file;
+         on means a cached song-overviews/*.txt reaches the
+         tagger as vibe context, off means it never does)
     All files live under the settings dir (same dir as
     ai-enabled). An env var already set wins over the file, and
     the menu says so instead of pretending a change took effect.
@@ -54,7 +62,7 @@ Design, so the tests pin the right contract:
   * Banner (run.sh only, menu only): Spencer's own ASCII art —
     his "SeTeR" block in bold cyan, his "SHUFFLE" block in bold
     italic magenta (italic escape \\033[3m, closed with \\033[23m),
-    then a dim "v3.5" line. The printf lines were
+    then a dim "v4.0" line. The printf lines were
     generated from his files, never retyped. Colors exist only
     when stdout is a terminal; piped/test output stays
     byte-identical (no escape bytes anywhere). Subcommand and log
@@ -102,6 +110,9 @@ FULL_FUNCS = [
     "options_ai_on",
     "options_ai_env_set",
     "options_set_ai",
+    "options_overviews_on",
+    "options_overviews_env_set",
+    "options_set_overviews",
     "options_split_collabs_on",
     "options_set_split_collabs",
     "options_probe_max_age",
@@ -121,6 +132,10 @@ FULL_FUNCS = [
     "options_ai_mood_cost",
     "options_flow_size",
     "options_flow_pool_max",
+    "options_flow_shape",
+    "options_set_flow_shape",
+    "options_flow_skip_recent_days",
+    "options_set_flow_skip_recent_days",
     "options_artist_spacing",
     "options_rediscover_size",
     "options_rediscover_max_per_artist",
@@ -139,6 +154,18 @@ FULL_FUNCS = [
     "options_set_rediscover_max_per_artist",
     "options_set_rediscover_cooldown_days",
     "options_set_rediscover_stale_days",
+    "options_ai_batch_size",
+    "options_set_ai_batch_size",
+    "options_shuffle_size",
+    "options_set_shuffle_size",
+    "options_rediscover_max",
+    "options_set_rediscover_max",
+    "options_sync_bar_on",
+    "options_set_sync_bar",
+    "options_selfheal_on",
+    "options_set_selfheal",
+    "options_sync_timeout_seconds",
+    "options_set_sync_timeout_seconds",
     "options_validate_number",
     "options_validate_blend",
     "options_env_note",
@@ -201,6 +228,7 @@ NUMERIC = [
     ("options_ai_mood_cost", "ai-mood-cost", "4"),
     ("options_flow_size", "flow-size", "50"),
     ("options_flow_pool_max", "flow-pool-max", "400"),
+    ("options_flow_skip_recent_days", "flow-skip-recent-days", "0"),
     ("options_artist_spacing", "artist-spacing", "2"),
     ("options_rediscover_size", "rediscover-size", "30"),
     ("options_rediscover_max_per_artist", "rediscover-max-per-artist", "3"),
@@ -214,6 +242,7 @@ CLAMPS = [
     ("options_ai_mood_cost", "ai-mood-cost", 0, 10),
     ("options_flow_size", "flow-size", 10, 200),
     ("options_flow_pool_max", "flow-pool-max", 0, 1000),
+    ("options_flow_skip_recent_days", "flow-skip-recent-days", 0, 90),
     ("options_artist_spacing", "artist-spacing", 1, 5),
     ("options_rediscover_size", "rediscover-size", 5, 500),
     ("options_rediscover_max_per_artist", "rediscover-max-per-artist", 0, 10),
@@ -244,6 +273,7 @@ class FullOptionsDefaultsTests(unittest.TestCase):
                 "ai-mood-cost": "7",
                 "flow-size": "120",
                 "flow-pool-max": "0",
+                "flow-skip-recent-days": "7",
                 "artist-spacing": "1",
                 "rediscover-size": "45",
                 "rediscover-max-per-artist": "0",
@@ -356,6 +386,29 @@ class FullOptionsDefaultsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("[song]", out)
 
+    def test_flow_shape_default_arc_and_file_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                _getter("options_flow_shape"), "", tmp
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("[arc]", out)
+            for shape in ("rise", "fall", "wave", "RISE"):
+                (tmp / "flow-shape").write_text(shape + "\n", encoding="utf-8")
+                out, _, rc = _run_full_script(
+                    _getter("options_flow_shape"), "", tmp
+                )
+                self.assertEqual(rc, 0)
+                self.assertIn(f"[{shape.lower()}]", out, shape)
+            for garbage in ("sideways", "", "arc2"):
+                (tmp / "flow-shape").write_text(garbage + "\n", encoding="utf-8")
+                out, _, rc = _run_full_script(
+                    _getter("options_flow_shape"), "", tmp
+                )
+                self.assertEqual(rc, 0)
+                self.assertIn("[arc]", out, garbage)
+
 
 class FullOptionsPersistTests(unittest.TestCase):
     def test_setters_write_files_and_keep_env_in_step(self):
@@ -363,19 +416,23 @@ class FullOptionsPersistTests(unittest.TestCase):
             tmp = Path(tmp)
             out, err, rc = _run_full_script(
                 'options_set_flow_size 120\n'
+                'options_set_flow_shape rise\n'
                 'options_set_ai_blend 0.75\n'
                 'options_set_featuring 0\n'
                 'options_set_dedupe_match id\n'
-                'printf "ENV=[%s|%s|%s] VAR=[%s]\\n" '
-                '"$SETER_FLOW_SIZE" "$SETER_AI_BLEND" '
+                'printf "ENV=[%s|%s|%s|%s] VAR=[%s]\\n" '
+                '"$SETER_FLOW_SIZE" "$SETER_FLOW_SHAPE" "$SETER_AI_BLEND" '
                 '"$SETER_FEATURING_SAME_ARTIST" "$DEDUPE_MATCH"\n',
                 "",
                 tmp,
             )
             self.assertEqual(rc, 0, err)
-            self.assertIn("ENV=[120|0.75|0] VAR=[id]", out)
+            self.assertIn("ENV=[120|rise|0.75|0] VAR=[id]", out)
             self.assertEqual(
                 (tmp / "flow-size").read_text(encoding="utf-8"), "120\n"
+            )
+            self.assertEqual(
+                (tmp / "flow-shape").read_text(encoding="utf-8"), "rise\n"
             )
             self.assertEqual(
                 (tmp / "ai-blend").read_text(encoding="utf-8"), "0.75\n"
@@ -444,9 +501,63 @@ class FullOptionsPersistTests(unittest.TestCase):
             self.assertEqual(rc, 0, err)
             self.assertIn("ENV=[75|0.9] MARK=[1|1]", out)
 
+    def test_loader_exports_flow_shape_from_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "flow-shape").write_text("wave\n", encoding="utf-8")
+            out, err, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SHAPE" "${OPTIONS_FLOW_SHAPE_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("ENV=[wave] MARK=[unset]", out)
+            # Env wins over the file and records its marker.
+            (tmp / "flow-shape").write_text("fall\n", encoding="utf-8")
+            out, _, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SHAPE" "${OPTIONS_FLOW_SHAPE_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+                extra_env={"SETER_FLOW_SHAPE": "rise"},
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("ENV=[rise] MARK=[1]", out)
+
+    def test_loader_exports_flow_skip_recent_days_from_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "flow-skip-recent-days").write_text("7\n", encoding="utf-8")
+            out, err, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SKIP_RECENT_DAYS" '
+                '"${OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("ENV=[7] MARK=[unset]", out)
+            # Env wins over the file and records its marker.
+            (tmp / "flow-skip-recent-days").write_text("3\n", encoding="utf-8")
+            out, _, rc = _run_full_script(
+                'load_persisted_options\n'
+                'printf "ENV=[%s] MARK=[%s]\\n" '
+                '"$SETER_FLOW_SKIP_RECENT_DAYS" '
+                '"${OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET:-unset}"\n',
+                "",
+                tmp,
+                extra_env={"SETER_FLOW_SKIP_RECENT_DAYS": "14"},
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("ENV=[14] MARK=[1]", out)
+
 
 class MenuFullOptionsTests(unittest.TestCase):
-    def test_submenu_shows_all_sixteen_choices_grouped(self):
+    def test_submenu_shows_all_nineteen_choices_grouped(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, err, rc = _run_full_script("menu_options\n", "0\n", Path(tmp))
             self.assertEqual(rc, 0, err)
@@ -469,15 +580,21 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "14) Set stale after (7-365 days)",
                 "15) Set probe max age (0-40 hours)",
                 "16) Toggle dedupe match (song/id)",
+                "17) Cycle Flow shape (arc/rise/fall/wave)",
+                "18) Set Flow skip recent (0-90 days, 0 = off)",
+                "19) Toggle song overviews for AI tagging",
                 "0) Back",
             ):
                 self.assertIn(label, out)
             for value in (
                 "AI tagging for Flow: OFF",
+                "Song overviews for AI: ON",
                 "AI blend: 0.6 (0-1)",
                 "AI mood cost: 4 (0-10",
                 "Flow size: 50 songs (10-200)",
                 "Flow pool: 400 songs (0-1000, 0 = no cap)",
+                "Flow shape: arc (arc/rise/fall/wave)",
+                "Flow skip recent: 0 days (0-90, 0 = off)",
                 "Flow source: Whole library",
                 "Flow target: SeTeR Flow",
                 "Artist spacing: 2 (1-5",
@@ -586,17 +703,91 @@ class MenuFullOptionsTests(unittest.TestCase):
                 (tmp / "dedupe-match").read_text(encoding="utf-8"), "song\n"
             )
 
+    def test_submenu_sets_flow_skip_recent_at_18(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                "menu_options\n",
+                "18\nabc\n18\n999\n18\n7\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(out.count("not a number 0-90"), 1)
+            self.assertEqual(out.count("Flow skip recent must be 0-90"), 1)
+            self.assertIn("Flow skip recent is now 7 days.", out)
+            self.assertIn("Flow skip recent: 7 days", out)
+            self.assertEqual(
+                (tmp / "flow-skip-recent-days").read_text(encoding="utf-8"),
+                "7\n",
+            )
+            self.assertGreaterEqual(out.count("18) Set Flow skip recent"), 4)
+
+    def test_submenu_toggles_song_overviews_at_19(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                "menu_options\n",
+                "19\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("Song overviews for AI tagging are now OFF.", out)
+            self.assertIn("Song overviews for AI: OFF", out)
+            self.assertTrue((tmp / "ai-overviews-off").exists())
+            # Toggling again flips them back and removes the marker.
+            out, _, rc = _run_full_script(
+                "menu_options\n",
+                "19\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("Song overviews for AI tagging are now ON.", out)
+            self.assertFalse((tmp / "ai-overviews-off").exists())
+
+    def test_submenu_overviews_env_override_refuses_toggle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, err, rc = _run_full_script(
+                "load_persisted_options\nmenu_options\n",
+                "19\n0\n",
+                Path(tmp),
+                extra_env={"SETER_AI_OVERVIEWS": "0"},
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("SETER_AI_OVERVIEWS=0 in the environment", out)
+            self.assertNotIn("are now", out)
+            self.assertFalse((Path(tmp) / "ai-overviews-off").exists())
+
+    def test_submenu_cycles_flow_shape_at_17(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out, err, rc = _run_full_script(
+                "menu_options\n",
+                "17\n17\n17\n17\n0\n",
+                tmp,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertIn("Flow shape is now rise.", out)
+            self.assertIn("Flow shape is now fall.", out)
+            self.assertIn("Flow shape is now wave.", out)
+            self.assertIn("Flow shape is now arc.", out)
+            self.assertIn("Flow shape: wave", out)
+            self.assertEqual(
+                (tmp / "flow-shape").read_text(encoding="utf-8"), "arc\n"
+            )
+
     def test_submenu_env_override_refuses_new_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, err, rc = _run_full_script(
                 "load_persisted_options\nmenu_options\n",
-                "4\n2\n10\n16\n0\n",
+                "4\n2\n10\n16\n17\n18\n0\n",
                 Path(tmp),
                 extra_env={
                     "SETER_FLOW_SIZE": "75",
                     "SETER_AI_BLEND": "0.9",
                     "SETER_FEATURING_SAME_ARTIST": "0",
                     "SETER_DEDUPE_MATCH": "id",
+                    "SETER_FLOW_SHAPE": "fall",
+                    "SETER_FLOW_SKIP_RECENT_DAYS": "7",
                 },
             )
             self.assertEqual(rc, 0, err)
@@ -606,15 +797,23 @@ class MenuFullOptionsTests(unittest.TestCase):
                 "SETER_FEATURING_SAME_ARTIST=0 in the environment", out
             )
             self.assertIn("SETER_DEDUPE_MATCH=id in the environment", out)
+            self.assertIn("SETER_FLOW_SHAPE=fall in the environment", out)
+            self.assertIn(
+                "SETER_FLOW_SKIP_RECENT_DAYS=7 in the environment", out
+            )
             self.assertNotIn("Flow size is now", out)
             self.assertNotIn("AI blend is now", out)
             self.assertNotIn("counts as same artist is now", out)
             self.assertNotIn("Dedupe match is now", out)
+            self.assertNotIn("Flow shape is now", out)
+            self.assertNotIn("Flow skip recent is now", out)
             for name in (
                 "flow-size",
                 "ai-blend",
                 "featuring-same-artist",
                 "dedupe-match",
+                "flow-shape",
+                "flow-skip-recent-days",
             ):
                 self.assertFalse((Path(tmp) / name).exists())
 
@@ -653,6 +852,8 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_ARTIST_SPACING": "4",
                 "SETER_FLOW_SIZE": "120",
                 "SETER_FLOW_POOL_MAX": "0",
+                "SETER_FLOW_SHAPE": "fall",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "7",
                 "SETER_REDISCOVER_SIZE": "45",
                 "SETER_REDISCOVER_STALE_DAYS": "90",
                 "SETER_REDISCOVER_MAX_PER_ARTIST": "1",
@@ -665,6 +866,8 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.artist_spacing, 4)
         self.assertEqual(settings.flow_size, 120)
         self.assertEqual(settings.flow_pool_max, 0)
+        self.assertEqual(settings.flow_shape, "fall")
+        self.assertEqual(settings.flow_skip_recent_days, 7)
         self.assertEqual(settings.rediscover_min, 45)
         self.assertEqual(settings.stale_days, 90)
         self.assertEqual(settings.rediscover_max_per_artist, 1)
@@ -680,6 +883,8 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_ARTIST_SPACING": "abc",
                 "SETER_FLOW_SIZE": "12.5",
                 "SETER_FLOW_POOL_MAX": "",
+                "SETER_FLOW_SHAPE": "sideways",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "many",
                 "SETER_REDISCOVER_SIZE": "many",
                 "SETER_AI_BLEND": "high",
                 "SETER_AI_MOOD_COST": "loud",
@@ -689,6 +894,10 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.artist_spacing, base.artist_spacing)
         self.assertEqual(settings.flow_size, base.flow_size)
         self.assertEqual(settings.flow_pool_max, base.flow_pool_max)
+        self.assertEqual(settings.flow_shape, base.flow_shape)
+        self.assertEqual(
+            settings.flow_skip_recent_days, base.flow_skip_recent_days
+        )
         self.assertEqual(settings.rediscover_min, base.rediscover_min)
         self.assertEqual(settings.ai_blend, base.ai_blend)
         self.assertEqual(settings.ai_mood_cost, base.ai_mood_cost)
@@ -700,6 +909,7 @@ class CliSettingsEnvTests(unittest.TestCase):
                 "SETER_ARTIST_SPACING": "99",
                 "SETER_FLOW_SIZE": "1",
                 "SETER_FLOW_POOL_MAX": "5000",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "500",
                 "SETER_REDISCOVER_SIZE": "1",
                 "SETER_REDISCOVER_STALE_DAYS": "9999",
                 "SETER_AI_BLEND": "2.5",
@@ -709,6 +919,7 @@ class CliSettingsEnvTests(unittest.TestCase):
         self.assertEqual(settings.artist_spacing, 5)
         self.assertEqual(settings.flow_size, 10)
         self.assertEqual(settings.flow_pool_max, 1000)
+        self.assertEqual(settings.flow_skip_recent_days, 90)
         self.assertEqual(settings.rediscover_min, 5)
         self.assertEqual(settings.stale_days, 365)
         self.assertEqual(settings.ai_blend, 1.0)
@@ -719,18 +930,24 @@ class CliSettingsEnvTests(unittest.TestCase):
             [
                 "flow", "--library", "x",
                 "--flow-size", "42",
+                "--flow-shape", "wave",
+                "--flow-skip-recent-days", "3",
                 "--artist-spacing", "1",
                 "--ai-blend", "0.1",
                 "--no-featuring-same-artist",
             ],
             {
                 "SETER_FLOW_SIZE": "120",
+                "SETER_FLOW_SHAPE": "rise",
+                "SETER_FLOW_SKIP_RECENT_DAYS": "14",
                 "SETER_ARTIST_SPACING": "4",
                 "SETER_AI_BLEND": "0.9",
                 "SETER_FEATURING_SAME_ARTIST": "1",
             },
         )
         self.assertEqual(settings.flow_size, 42)
+        self.assertEqual(settings.flow_shape, "wave")
+        self.assertEqual(settings.flow_skip_recent_days, 3)
         self.assertEqual(settings.artist_spacing, 1)
         self.assertEqual(settings.ai_blend, 0.1)
         self.assertFalse(settings.featuring_is_same_artist)
@@ -796,7 +1013,7 @@ class BannerColorTests(unittest.TestCase):
             self.assertIn("▄█▀▀▀█▄█████▀", out)
             self.assertIn("█▀█████▀▄████▄", out)
             self.assertNotIn("S H U F F L E", out)
-            self.assertIn("v3.5", out)
+            self.assertIn("v4.0", out)
 
     def test_banner_italic_escape_when_colors_set(self):
         colors = (
@@ -836,8 +1053,13 @@ class BannerColorTests(unittest.TestCase):
             env = dict(os.environ)
             env["HOME"] = str(tmp)
             env["SETER_AI_DIR"] = str(tmp)
+            cmd = (
+                ["script", "-q", "/dev/null", "bash", str(RUN_SH), "menu"]
+                if os.uname().sysname == "Darwin"
+                else ["script", "-qec", f"bash {RUN_SH} menu", "/dev/null"]
+            )
             proc = subprocess.run(
-                ["script", "-qec", f"bash {RUN_SH} menu", "/dev/null"],
+                cmd,
                 input="0\n",
                 capture_output=True,
                 text=True,
@@ -866,6 +1088,7 @@ class FullOptionsWiringTests(unittest.TestCase):
             "SETER_AI_MOOD_COST",
             "SETER_FLOW_SIZE",
             "SETER_FLOW_POOL_MAX",
+            "SETER_FLOW_SHAPE",
             "SETER_ARTIST_SPACING",
             "SETER_REDISCOVER_SIZE",
             "SETER_REDISCOVER_MAX_PER_ARTIST",
@@ -878,6 +1101,7 @@ class FullOptionsWiringTests(unittest.TestCase):
         for marker in (
             "OPTIONS_AI_BLEND_ENV_SET",
             "OPTIONS_FLOW_SIZE_ENV_SET",
+            "OPTIONS_FLOW_SHAPE_ENV_SET",
             "OPTIONS_FEATURING_ENV_SET",
             "OPTIONS_DEDUPE_ENV_SET",
         ):

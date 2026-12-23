@@ -95,10 +95,12 @@ class NeverPlayedWeightTests(unittest.TestCase):
 
     def test_never_played_skips_still_divide(self):
         # Two skips are not skip-heavy, so the song stays eligible
-        # and the skips divide the new base: 1.0 / 3 x 5.
+        # and the skips divide the new base: 1.0 / 2 x 5 (2026-12-01
+        # experimental: was 1.0 / 3 x 5, the divisor is now
+        # 1 + skips / 2, so one skip costs a third, not half).
         skipped = _track("s", 0, skipped_count=2)
         self.assertAlmostEqual(
-            rediscover_weight(skipped, NOW, Settings()), 1.0 / 3 * 5
+            rediscover_weight(skipped, NOW, Settings()), 1.0 / 2 * 5
         )
 
     def test_never_played_recently_added_still_zero(self):

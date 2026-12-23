@@ -44,7 +44,6 @@ import re
 import shlex
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 

@@ -1,4 +1,4 @@
-"""Command line for the Python core.
+"""Command line for the Python experimental core.
 
 The CLI works only on files. It reads a library JSON dump, computes an
 ordering, and writes that ordering to files the caller asks for. It
@@ -10,19 +10,43 @@ Commands:
   shuffle              Fisher-Yates shuffle + artist spacing, plus a
                        full-list spacing summary
   rediscover           Rediscover picks (does NOT record history),
-                       plus a full-list pick summary
-  rediscover-preview   Same picks, printed, plus a full-list pick
-                       summary, no files written except --out
+                       each printed pick with the reason it scored
+                       as it did, plus a full-list pick summary
+  rediscover-preview   Same picks and reasons, printed, plus a
+                       full-list pick summary, no files written
+                       except --out
   flow                 Flow ordering (ordered IDs only; no Music write)
   flowPreview          Flow ordering printed with energy scores, plus a
-                       full-list arc summary (the preview list itself is
-                       capped at preview_show songs)
+                       full-list arc summary and runtime (the preview
+                       list itself is capped at preview_show songs)
   ai-selftest          Check Apple's `fm` AI tagging works on this Mac
                        (writes only schema files; changes nothing else).
                        Turn AI on for Flow with --ai, SETER_AI=1, or by
                        creating ~/Documents/SeTeRShuffle/ai-enabled.
+  fetch-features       Fetch measured song features (ReccoBeats via
+                       Spotify matches + Apple 30s preview analysis,
+                       key-free) into <ai dir>/song-features.json.
+                       Confidence-fused per song; skips cached songs
+                       and failures, never touches a playlist.
+                       --limit caps attempted songs, --source picks
+                       a source. --source deezer is explicit only
+                       (never part of both): panel-only Deezer
+                       bpm/gain, zero fusion weight, no energy
+                       vote; a one-time backfill before Deezer's
+                       unauthenticated API ends (expected Jan 2027),
+                       chunked with --limit.
+  fetch-overviews      Fetch song overviews (Wikipedia + MusicBrainz,
+                       key-free) for library songs with no cached
+                       .txt, into <ai dir>/song-overviews/. Vibe-first
+                       notes the AI tagger reads as context, so it
+                       judges energy and mood from what a song sounds
+                       like. Skips cached songs, skips failures, never
+                       touches a playlist; --limit caps the fetch.
   audit                Tag-coverage audit of a library dump (changes
                        nothing; tells a real BPM gap from a dump bug)
+  data-quality         Per-song data confidence, subgenre/marker
+                       coverage, before/after energy examples
+                       (changes nothing)
   record-history       Append picked IDs to a Rediscover history file
                        (the runner calls this only after a successful
                        apply, so a failed apply never burns cooldown)
@@ -50,6 +74,12 @@ Common options:
   --order-txt PATH     write one persistent ID per line (bridge input)
   --seed N             replayable randomness (default: OS randomness)
   --size N             cap the output (shuffle / flow)
+  --flow-shape SHAPE   Flow arc shape: arc, rise, fall, wave
+                       (default arc; SETER_FLOW_SHAPE also sets it)
+  --flow-skip-recent-days N
+                       Flow: skip songs played within N days
+                       (0-90, 0 = off; SETER_FLOW_SKIP_RECENT_DAYS
+                       also sets it)
   --playlist NAME      playlist name recorded in --out (cosmetic here;
                        the bridge is what actually targets a playlist)
   --history PATH       Rediscover cooldown history (read-only for picks)
@@ -79,16 +109,37 @@ from .ai_tags import (
     selftest,
 )
 from .audit import audit_library, format_audit
-from .flow import flow_arc_summary, prepare_flow
+from .flow import (
+    FLOW_SHAPES,
+    flow_energy,
+    genre_group,
+    flow_arc_chart,
+    flow_arc_summary,
+    flow_runtime_summary,
+    flow_transition_report,
+    flow_variety_summary,
+    prepare_flow,
+)
 from .manifest import write_library_manifest
 from .rediscover import (
     load_rediscover_history,
     pick_rediscover,
     record_rediscover_history,
+    rediscover_reason,
     rediscover_summary,
 )
+from .runtime import runtime_summary
 from .settings import Settings
+from .song_data import data_quality_report, format_data_quality
+from .song_features import (
+    FeatureStore,
+    fetch_deezer,
+    fetch_previews,
+    fetch_reccobeats,
+    load_spotify_cache,
+)
 from .shuffle import shuffle_summary, shuffle_tracks
+from .song_overviews import OverviewStore, fetch_missing_overviews
 from .tracks import Track, dump_now, load_library, split_duplicates
 from .validate import validate_backup_file, validate_order_file
 
@@ -110,12 +161,33 @@ def _write_order_files(
 
 
 def _preview_lines(
-    tracks: list[Track], energies: list[int] | None, show: int
+    tracks: list[Track],
+    energies: list[int] | None,
+    show: int,
+    annotations: list[str] | None = None,
 ) -> list[str]:
+    # A negative show used to slice from the end and then claim
+    # more songs remained than exist; clamp it to showing none.
+    # A blank artist or title used to print as "1.  - ", a pick
+    # nobody could identify in the log; fall back to a label and,
+    # for a missing title, the persistent ID, which is the one
+    # handle a blank-tagged song still has.
+    show = max(0, show)
     lines: list[str] = []
     for i, track in enumerate(tracks[:show]):
-        energy = f" (energy {energies[i]})" if energies is not None else ""
-        lines.append(f"{i + 1}. {track.artist} - {track.name}{energy}")
+        notes: list[str] = []
+        if energies is not None:
+            notes.append(f"energy {energies[i]}")
+        if annotations is not None and annotations[i]:
+            notes.append(annotations[i])
+        note = f" ({'; '.join(notes)})" if notes else ""
+        artist = track.artist.strip() or "unknown artist"
+        name = track.name.strip() or (
+            f"(untitled, id {track.persistent_id})"
+            if track.persistent_id
+            else "(untitled)"
+        )
+        lines.append(f"{i + 1}. {artist} - {name}{note}")
     if len(tracks) > show:
         lines.append(f"... and {len(tracks) - show} more")
     return lines
@@ -133,6 +205,17 @@ def _add_settings(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--artist-spacing", type=int, default=None)
     parser.add_argument("--flow-size", type=int, default=None)
     parser.add_argument("--flow-pool-max", type=int, default=None)
+    parser.add_argument(
+        "--flow-shape", choices=list(FLOW_SHAPES), default=None,
+        help="Flow arc shape: arc (45..90..40 rise then fall), rise "
+        "(steady 40..90 climb), fall (steady 90..40 wind-down), wave "
+        "(two peaks); default arc; SETER_FLOW_SHAPE also sets it",
+    )
+    parser.add_argument(
+        "--flow-skip-recent-days", type=int, default=None,
+        help="Flow: skip songs played within this many days (0-90, "
+        "0 = off, default; SETER_FLOW_SKIP_RECENT_DAYS also sets it)",
+    )
     parser.add_argument("--rediscover-min", type=int, default=None)
     parser.add_argument("--rediscover-max", type=int, default=None)
     parser.add_argument("--stale-days", type=int, default=None)
@@ -159,6 +242,12 @@ def _add_settings(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ai-mood-cost", type=int, default=None,
                         help="extra Flow walk cost for an unrelated mood, 0 = off")
     parser.add_argument("--ai-batch-size", type=int, default=None)
+    parser.add_argument(
+        "--ai-overviews", action=argparse.BooleanOptionalAction, default=None,
+        help="Flow: send a song's cached overview .txt to the tagger as "
+        "vibe context (default: on; SETER_AI_OVERVIEWS also sets it; "
+        "--no-ai-overviews tags from metadata alone)",
+    )
     parser.add_argument("--ai-dir", default=None,
                         help="folder for the AI tag cache and schemas "
                         "(default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
@@ -200,6 +289,12 @@ def _env_float(name: str, lo: float, hi: float, default: float) -> float:
     return max(lo, min(hi, value))
 
 
+def _env_shape(name: str, default: str) -> str:
+    """A Flow shape from the environment: garbage reads as the default."""
+    raw = os.environ.get(name, "").strip().lower()
+    return raw if raw in FLOW_SHAPES else default
+
+
 def _settings_from(args: argparse.Namespace) -> Settings:
     base = Settings()
     overrides: dict[str, Any] = {}
@@ -226,12 +321,29 @@ def _settings_from(args: argparse.Namespace) -> Settings:
             if getattr(args, "flow_pool_max", None) is not None
             else _env_int("SETER_FLOW_POOL_MAX", 0, 1000, base.flow_pool_max)
         ),
+        "flow_shape": (
+            args.flow_shape
+            if getattr(args, "flow_shape", None) is not None
+            else _env_shape("SETER_FLOW_SHAPE", base.flow_shape)
+        ),
+        "flow_skip_recent_days": (
+            args.flow_skip_recent_days
+            if getattr(args, "flow_skip_recent_days", None) is not None
+            else _env_int(
+                "SETER_FLOW_SKIP_RECENT_DAYS", 0, 90,
+                base.flow_skip_recent_days,
+            )
+        ),
         "rediscover_min": (
             args.rediscover_min
             if getattr(args, "rediscover_min", None) is not None
             else _env_int("SETER_REDISCOVER_SIZE", 5, 500, base.rediscover_min)
         ),
-        "rediscover_max": args.rediscover_max,
+        "rediscover_max": (
+            args.rediscover_max
+            if getattr(args, "rediscover_max", None) is not None
+            else _env_int("SETER_REDISCOVER_MAX", 5, 1000, base.rediscover_max)
+        ),
         "stale_days": (
             args.stale_days
             if getattr(args, "stale_days", None) is not None
@@ -284,7 +396,16 @@ def _settings_from(args: argparse.Namespace) -> Settings:
             if getattr(args, "ai_mood_cost", None) is not None
             else _env_int("SETER_AI_MOOD_COST", 0, 10, base.ai_mood_cost)
         ),
-        "ai_batch_size": getattr(args, "ai_batch_size", None),
+        "ai_batch_size": (
+            args.ai_batch_size
+            if getattr(args, "ai_batch_size", None) is not None
+            else _env_int("SETER_AI_BATCH_SIZE", 1, 50, base.ai_batch_size)
+        ),
+        "ai_overviews": (
+            args.ai_overviews
+            if getattr(args, "ai_overviews", None) is not None
+            else _env_flag("SETER_AI_OVERVIEWS")
+        ),
     }
     for key, value in mapping.items():
         if value is not None:
@@ -294,7 +415,7 @@ def _settings_from(args: argparse.Namespace) -> Settings:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="seter_shuffle", description="SeTeR Shuffle Python core"
+        prog="seter_shuffle", description="SeTeR Shuffle Python experimental core"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -309,6 +430,18 @@ def build_parser() -> argparse.ArgumentParser:
     # this: in a library dump one ID is one song, so a repeat there
     # is a dump error and must still fail closed. run.sh passes this
     # flag only when it dumped one playlist, never for the library.
+    p.add_argument("--allow-duplicates", action="store_true")
+
+    p = sub.add_parser(
+        "shuffle-preview", aliases=["shufflePreview"],
+        help="Shuffle ordering printed, nothing applied",
+    )
+    _add_common(p)
+    _add_settings(p)
+    p.add_argument("--size", type=int, default=None, help="cap the output")
+    p.add_argument("--playlist", default=None)
+    # Same rule as shuffle (see above): only a one-playlist dump
+    # may repeat an ID.
     p.add_argument("--allow-duplicates", action="store_true")
 
     p = sub.add_parser("rediscover", help="Rediscover picks (no history write)")
@@ -330,6 +463,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="check that `fm` AI tagging works on this Mac (changes nothing)",
     )
     p.add_argument("--ai-dir", default=None, help="folder for the schema files")
+
+    p = sub.add_parser(
+        "fetch-overviews",
+        help="fetch song overviews for songs with no cached .txt "
+        "(Wikipedia + MusicBrainz, key-free; writes only .txt files)",
+    )
+    _add_common(p)
+    p.add_argument("--ai-dir", default=None,
+                   help="folder for the song-overviews cache "
+                   "(default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
+    p.add_argument("--limit", type=int, default=None,
+                   help="fetch at most N songs this run (default: no cap)")
+
+    p = sub.add_parser(
+        "fetch-features",
+        help="fetch measured song features (ReccoBeats + Apple preview "
+        "analysis, or panel-only Deezer bpm/gain with --source deezer; "
+        "key-free; writes only song-features.json)",
+    )
+    _add_common(p)
+    p.add_argument("--ai-dir", default=None,
+                   help="folder for song-features.json "
+                   "(default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
+    p.add_argument("--limit", type=int, default=None,
+                   help="fetch at most N songs per source this run")
+    p.add_argument("--source",
+                   choices=["both", "reccobeats", "preview", "deezer"],
+                   default="both",
+                   help="which measured source to fetch (deezer is "
+                   "explicit only and never part of both)")
+    p.add_argument("--spotify-cache", default=None,
+                   help="spotify-mirror track-cache.json for ReccoBeats "
+                   "matching (default: <ai dir>/spotify-track-cache.json "
+                   "when present)")
+    p.add_argument("--refresh", action="store_true",
+                   help="re-fetch songs that already have cached features")
 
     p = sub.add_parser("flow", help="Flow ordering (IDs only)")
     _add_common(p)
@@ -384,6 +553,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-genres", type=int, default=20)
 
     p = sub.add_parser(
+        "data-quality",
+        help="per-song data confidence + subgenre/marker coverage "
+        "(changes nothing)",
+    )
+    p.add_argument("--library", required=True, help="library JSON dump")
+    p.add_argument("--out", default=None, help="write report JSON here")
+    p.add_argument("--examples", type=int, default=10,
+                   help="before/after examples to show (default 10)")
+    p.add_argument("--ai-dir", default=None,
+                   help="folder holding song-features.json for feature "
+                   "coverage (default: ~/Documents/SeTeRShuffle)")
+
+    p = sub.add_parser(
         "validate-order",
         help="safety gate: validate an order file before any bridge write",
     )
@@ -436,104 +618,240 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
-def _run(args: argparse.Namespace) -> int:
-    if args.command == "ai-selftest":
-        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-        return 0 if selftest(FmClient(ai_dir)) else 1
+def _cmd_fetch_features(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    store = FeatureStore(ai_dir / "song-features.json")
+    fetched_total = 0
+    misses_recorded = 0
+    dirty = False
+    unsaved = 0
+    saved_updates = 0
+    checkpoint_every = 10
 
-    if args.command == "dedupe-positions":
-        # A playlist dump repeats IDs by definition: that is
-        # exactly what dedupe is removing.
-        tracks = load_library(args.library, allow_duplicates=True)
-        _kept, removed = split_duplicates(tracks, args.match)
-        # Removed entries are elements of the input list, so
-        # their dump positions are found by object identity,
-        # not by ID: two entries can share an ID, and a
-        # same-song entry shares no ID with its kept copy.
-        positions_by_id = {id(t): i + 1 for i, t in enumerate(tracks)}
-        positions = sorted(
-            (positions_by_id[id(t)] for t, _kept_t, _why in removed),
-            reverse=True,
+    def _checkpoint() -> None:
+        nonlocal dirty, unsaved, saved_updates
+        dirty = True
+        unsaved += 1
+        if unsaved >= checkpoint_every:
+            store.save()
+            saved_updates += unsaved
+            unsaved = 0
+            print(
+                f"checkpoint: saved {saved_updates} updates to "
+                f"{ai_dir / 'song-features.json'}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    orig_put_source = store.put_source
+    orig_put_miss = store.put_miss
+
+    def _put_source(*a: Any, **kw: Any) -> bool:
+        stored = orig_put_source(*a, **kw)
+        if stored:
+            _checkpoint()
+        return stored
+
+    def _put_miss(*a: Any, **kw: Any) -> str:
+        retry_after = orig_put_miss(*a, **kw)
+        _checkpoint()
+        return retry_after
+
+    store.put_source = _put_source  # type: ignore[method-assign]
+    store.put_miss = _put_miss  # type: ignore[method-assign]
+
+    try:
+        if args.source in ("both", "reccobeats"):
+            cache_path = (
+                Path(args.spotify_cache) if args.spotify_cache
+                else ai_dir / "spotify-track-cache.json"
+            )
+            spotify_map = load_spotify_cache(cache_path)
+            if spotify_map:
+                stats = fetch_reccobeats(
+                    tracks, store, spotify_map,
+                    limit=args.limit, refresh=args.refresh,
+                    log=lambda message: print(
+                        message, file=sys.stderr, flush=True),
+                )
+                fetched_total += stats["fetched"]
+                print(
+                    f"ReccoBeats features: {stats['fetched']} fetched, "
+                    f"{stats['cached']} already cached, {stats['failed']} "
+                    f"not in ReccoBeats, {stats['no_match']} no Spotify "
+                    f"match, {stats['skipped']} skipped "
+                    f"({stats['checked']} checked)."
+                )
+            else:
+                print(
+                    "ReccoBeats features: skipped, no Spotify match cache "
+                    f"at {cache_path} (pass --spotify-cache)."
+                )
+        if args.source == "deezer":
+            stats = fetch_deezer(
+                tracks, store, limit=args.limit, refresh=args.refresh,
+                log=lambda message: print(
+                    message, file=sys.stderr, flush=True),
+            )
+            fetched_total += stats["fetched"]
+            misses_recorded += stats["misses_recorded"]
+            print(
+                f"Deezer panel features: {stats['fetched']} fetched, "
+                f"{stats['cached']} already cached or fresh miss, "
+                f"{stats['no_match']} no strict match "
+                f"({stats['ambiguous']} ambiguous, refused), "
+                f"{stats['failed']} failed, {stats['skipped']} skipped "
+                f"({stats['checked']} checked). Panel only: no energy "
+                "vote."
+            )
+        if args.source in ("both", "preview"):
+            stats = fetch_previews(
+                tracks, store, limit=args.limit, refresh=args.refresh,
+                log=lambda message: print(
+                    message, file=sys.stderr, flush=True),
+                deezer_fallback=True,
+            )
+            fetched_total += stats["fetched"]
+            misses_recorded += stats.get("misses_recorded", 0)
+            print(
+                f"Apple preview features: {stats['fetched']} fetched, "
+                f"{stats['cached']} already cached, {stats['failed']} "
+                f"failed to analyze, {stats['no_match']} no strict "
+                f"iTunes match, {stats['skipped']} skipped "
+                f"({stats['checked']} checked)."
+            )
+    finally:
+        store.put_source = orig_put_source  # type: ignore[method-assign]
+        store.put_miss = orig_put_miss  # type: ignore[method-assign]
+        if dirty and unsaved:
+            store.save()
+    if dirty or fetched_total or misses_recorded:
+        print(
+            f"Measured features saved to "
+            f"{ai_dir / 'song-features.json'}."
         )
+    else:
+        print("Nothing fetched; feature cache unchanged.")
+    return 0
+
+
+def _cmd_fetch_overviews(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    store = OverviewStore(ai_dir / "song-overviews")
+    stats = fetch_missing_overviews(tracks, store, limit=args.limit)
+    print(
+        f"Song overviews: {stats['fetched']} fetched, "
+        f"{stats['cached']} already cached, {stats['failed']} failed "
+        f"(no article or offline), {stats['skipped']} skipped "
+        f"({stats['checked']} checked)."
+    )
+    return 0
+
+
+def _cmd_dedupe_positions(args: argparse.Namespace) -> int:
+    # A playlist dump repeats IDs by definition: that is
+    # exactly what dedupe is removing.
+    tracks = load_library(args.library, allow_duplicates=True)
+    _kept, removed = split_duplicates(tracks, args.match)
+    # Removed entries are elements of the input list, so
+    # their dump positions are found by object identity,
+    # not by ID: two entries can share an ID, and a
+    # same-song entry shares no ID with its kept copy.
+    positions_by_id = {id(t): i + 1 for i, t in enumerate(tracks)}
+    positions = sorted(
+        (positions_by_id[id(t)] for t, _kept_t, _why in removed),
+        reverse=True,
+    )
+    Path(args.out).write_text(
+        "\n".join(str(p) for p in positions) + ("\n" if positions else ""),
+        encoding="utf-8",
+    )
+    print(f"Dedupe positions: {len(positions)} duplicate entries.")
+    return 0
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    # The dump-frame clock (see tracks.dump_now), so the Flow
+    # energy range in the report is the range Flow itself builds
+    # from this dump (see audit_library): a clock-free audit
+    # understates it by up to 5 points whenever recency applies,
+    # and a true-UTC clock skews every age by the UTC offset
+    # because the dump labels local time as UTC.
+    report = audit_library(tracks, now=dump_now())
+    if args.out is not None:
         Path(args.out).write_text(
-            "\n".join(str(p) for p in positions) + ("\n" if positions else ""),
-            encoding="utf-8",
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
-        print(f"Dedupe positions: {len(positions)} duplicate entries.")
-        return 0
+    for line in format_audit(report, top_genres=args.top_genres):
+        print(line)
+    return 0
 
-    if args.command == "validate-order":
-        ids = validate_order_file(
-            args.library,
-            args.order_txt,
-            order_json_path=args.order_json,
-            mode=args.mode,
-            expected_count=args.expected_count,
-            dedupe_match=args.dedupe_match,
+
+def _cmd_data_quality(args: argparse.Namespace) -> int:
+    tracks = load_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    feature_path = ai_dir / "song-features.json"
+    features = None
+    if feature_path.is_file():
+        store = FeatureStore(feature_path)
+        features = {
+            t.persistent_id: fused
+            for t in tracks
+            if (fused := store.fused_for(t)) is not None
+        }
+    report = data_quality_report(
+        tracks,
+        known_genre=lambda t: genre_group(t.genre) != 7,
+        energy=lambda t: flow_energy(t, now=dump_now()),
+        examples=args.examples,
+        features=features,
+    )
+    if args.out is not None:
+        Path(args.out).write_text(
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
-        print(f"Order valid: {len(ids)} IDs (mode: {args.mode or 'any'}).")
-        return 0
+    for line in format_data_quality(report):
+        print(line)
+    return 0
 
-    if args.command == "validate-backup":
-        ids = validate_backup_file(args.backup)
-        print(f"Backup valid: {len(ids)} IDs.")
-        return 0
 
-    if args.command == "library-manifest":
-        tracks = load_library(args.library)
-        count = write_library_manifest(tracks, args.out)
-        print(f"Library manifest: {count} tracks written to {args.out}.")
-        return 0
+def _cmd_record_history(args: argparse.Namespace) -> int:
+    from datetime import date
 
-    if args.command == "audit":
-        tracks = load_library(args.library)
-        # The dump-frame clock (see tracks.dump_now), so the Flow
-        # energy range in the report is the range Flow itself builds
-        # from this dump (see audit_library): a clock-free audit
-        # understates it by up to 5 points whenever recency applies,
-        # and a true-UTC clock skews every age by the UTC offset
-        # because the dump labels local time as UTC.
-        report = audit_library(tracks, now=dump_now())
-        if args.out is not None:
-            Path(args.out).write_text(
-                json.dumps(report, indent=2) + "\n", encoding="utf-8"
-            )
-        for line in format_audit(report, top_genres=args.top_genres):
-            print(line)
-        return 0
-
-    if args.command == "record-history":
-        from datetime import date
-
-        today = date.fromisoformat(args.today) if args.today else None
-        ids = [
-            line.strip()
-            for line in Path(args.ids_file).read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        recorded = record_rediscover_history(
-            args.history, ids, args.cooldown_days, today
+    today = date.fromisoformat(args.today) if args.today else None
+    ids = [
+        line.strip()
+        for line in Path(args.ids_file).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    recorded = record_rediscover_history(
+        args.history, ids, args.cooldown_days, today
+    )
+    # The one step of the daily run that writes state but used to
+    # print nothing: run.sh tees this step's stdout into the run
+    # log, so the confirmation is the log's proof the cooldown
+    # was recorded after a successful apply. Print-only: the
+    # history rule and file content are unchanged.
+    if args.cooldown_days < 1:
+        print(
+            f"History not recorded: cooldown is {args.cooldown_days} days, "
+            "nothing was written."
         )
-        # The one step of the daily run that writes state but used to
-        # print nothing: run.sh tees this step's stdout into the run
-        # log, so the confirmation is the log's proof the cooldown
-        # was recorded after a successful apply. Print-only: the
-        # history rule and file content are unchanged.
-        if args.cooldown_days < 1:
-            print(
-                f"History not recorded: cooldown is {args.cooldown_days} days, "
-                "nothing was written."
-            )
-        elif recorded == 0:
-            print("History recorded: 0 IDs; nothing appended (empty IDs file).")
-        else:
-            print(
-                f"History recorded: {recorded} "
-                f"ID{'s' if recorded != 1 else ''} appended to "
-                f"{args.history} (cooldown {args.cooldown_days} days)."
-            )
-        return 0
+    elif recorded == 0:
+        print("History recorded: 0 IDs; nothing appended (empty IDs file).")
+    else:
+        print(
+            f"History recorded: {recorded} "
+            f"ID{'s' if recorded != 1 else ''} appended to "
+            f"{args.history} (cooldown {args.cooldown_days} days)."
+        )
+    return 0
 
+
+def _cmd_order(args: argparse.Namespace) -> int:
     # Only a one-playlist shuffle may see duplicate IDs in a dump
     # (see --allow-duplicates above), plus dedupe itself, whose
     # whole job is reading a dump that repeats IDs. Every other
@@ -544,13 +862,18 @@ def _run(args: argparse.Namespace) -> int:
         args.library,
         allow_duplicates=(
             args.command == "dedupe"
-            or (args.command == "shuffle" and getattr(args, "allow_duplicates", False))
+            or (
+                args.command in ("shuffle", "shuffle-preview", "shufflePreview")
+                and getattr(args, "allow_duplicates", False)
+            )
         ),
     )
     settings = _settings_from(args)
     rng = _rng(args.seed)
     now = dump_now()
     command = args.command
+    annotations: list[str] | None = None
+    removed_pairs = []
 
     if command == "dedupe":
         # Unique songs, first occurrence order: the dedupe order is
@@ -573,7 +896,7 @@ def _run(args: argparse.Namespace) -> int:
             f"input tracks ({removed} duplicate entr{'y' if removed == 1 else 'ies'} removed; "
             f"matching by {'exact track ID and same artist + title' if args.match == 'song' else 'exact track ID only'})."
         )
-    elif command == "shuffle":
+    elif command in ("shuffle", "shuffle-preview", "shufflePreview"):
         ordered = shuffle_tracks(
             tracks,
             spacing=settings.artist_spacing,
@@ -585,6 +908,8 @@ def _run(args: argparse.Namespace) -> int:
         energies: list[int] | None = None
         eligible = len(tracks)
         header = f"Shuffle: {len(ordered)} songs from {eligible} input tracks."
+        if command in ("shuffle-preview", "shufflePreview"):
+            header += " Nothing was changed."
     elif command in ("rediscover", "rediscover-preview"):
         history: set[str] = set()
         if args.history:
@@ -594,6 +919,13 @@ def _run(args: argparse.Namespace) -> int:
         ordered, candidates, target = pick_rediscover(
             tracks, now, settings, history, rng
         )
+        # Each printed pick says why it scored as it did (see
+        # rediscover_reason), in the preview and in the plain
+        # command's log alike, the same way the pick summary
+        # prints for both. Print-only: picks are already made.
+        annotations = [
+            rediscover_reason(track, now, settings) for track in ordered
+        ]
         energies = None
         eligible = candidates
         header = (
@@ -608,11 +940,26 @@ def _run(args: argparse.Namespace) -> int:
         tagger = None
         if settings.ai_enabled:
             ai_dir = Path(args.ai_dir) if getattr(args, "ai_dir", None) else default_ai_dir()
+            overview_store = (
+                OverviewStore(ai_dir / "song-overviews")
+                if settings.ai_overviews
+                else None
+            )
             tagger = FlowTagger(
                 TagCache(ai_dir / "ai-tags.json"),
                 FmClient(ai_dir),
                 batch_size=settings.ai_batch_size,
                 time_budget=float(os.environ.get("SETER_AI_BUDGET", "600")),
+                overviews=overview_store,
+                overviews_enabled=settings.ai_overviews,
+                features=FeatureStore(ai_dir / "song-features.json"),
+                # Live per-song AI tag lines go to stderr (flushed in
+                # ai_tags._stderr_log) so they show in the terminal
+                # and the daily log while fetching, not just in the
+                # summary below. --quiet prints nothing but errors,
+                # so progress is silenced there; the stopped line
+                # still prints through the default log.
+                progress=(lambda msg: None) if args.quiet else None,
             )
         ordered, flow_energies, eligible = prepare_flow(
             tracks, settings, rng, tagger=tagger
@@ -620,7 +967,7 @@ def _run(args: argparse.Namespace) -> int:
         energies = flow_energies
         header = f"Flow: {len(ordered)} songs from {eligible} eligible tracks."
         if tagger is not None and not args.quiet:
-            print(tagger.summary(), file=sys.stderr)
+            print(tagger.summary(), file=sys.stderr, flush=True)
         if command in ("flowPreview", "flow-preview"):
             header += " Nothing was changed."
     else:  # argparse prevents this; kept so a new command fails loudly
@@ -653,25 +1000,92 @@ def _run(args: argparse.Namespace) -> int:
                         "same song stored as a different library track; "
                         "re-run with --match song to remove them."
                     )
-        for line in _preview_lines(ordered, energies, settings.preview_show):
+        for line in _preview_lines(
+            ordered, energies, settings.preview_show, annotations
+        ):
             print(line)
-        if command == "shuffle":
+        if command in ("shuffle", "shuffle-preview", "shufflePreview"):
             summary = shuffle_summary(
-                ordered, settings.artist_spacing, settings.featuring_is_same_artist
+                ordered,
+                settings.artist_spacing,
+                settings.featuring_is_same_artist,
+                settings.split_collabs,
             )
             if summary is not None:
                 print(summary)
+            runtime = runtime_summary(ordered, "Shuffle")
+            if runtime is not None:
+                print(runtime)
         if command in ("flow", "flowPreview", "flow-preview") and energies:
             summary = flow_arc_summary(energies)
             if summary is not None:
                 print(summary)
+            for row in flow_arc_chart(energies) or []:
+                print(row)
+            runtime = flow_runtime_summary(ordered)
+            if runtime is not None:
+                print(runtime)
+            variety = flow_variety_summary(
+                ordered,
+                settings.featuring_is_same_artist,
+                settings.split_collabs,
+            )
+            if variety is not None:
+                print(variety)
+            for row in flow_transition_report(ordered, energies) or []:
+                print(row)
         if command in ("rediscover", "rediscover-preview"):
             summary = rediscover_summary(
-                ordered, now, settings.featuring_is_same_artist
+                ordered,
+                now,
+                settings.featuring_is_same_artist,
+                settings.split_collabs,
             )
             if summary is not None:
                 print(summary)
+            runtime = runtime_summary(ordered, "Rediscover")
+            if runtime is not None:
+                print(runtime)
     return 0
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.command == "fetch-features":
+        return _cmd_fetch_features(args)
+    if args.command == "fetch-overviews":
+        return _cmd_fetch_overviews(args)
+    if args.command == "ai-selftest":
+        ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+        return 0 if selftest(FmClient(ai_dir)) else 1
+    if args.command == "dedupe-positions":
+        return _cmd_dedupe_positions(args)
+    if args.command == "validate-order":
+        ids = validate_order_file(
+            args.library,
+            args.order_txt,
+            order_json_path=args.order_json,
+            mode=args.mode,
+            expected_count=args.expected_count,
+            dedupe_match=args.dedupe_match,
+        )
+        print(f"Order valid: {len(ids)} IDs (mode: {args.mode or 'any'}).")
+        return 0
+    if args.command == "validate-backup":
+        ids = validate_backup_file(args.backup)
+        print(f"Backup valid: {len(ids)} IDs.")
+        return 0
+    if args.command == "library-manifest":
+        tracks = load_library(args.library)
+        count = write_library_manifest(tracks, args.out)
+        print(f"Library manifest: {count} tracks written to {args.out}.")
+        return 0
+    if args.command == "audit":
+        return _cmd_audit(args)
+    if args.command == "data-quality":
+        return _cmd_data_quality(args)
+    if args.command == "record-history":
+        return _cmd_record_history(args)
+    return _cmd_order(args)
 
 
 if __name__ == "__main__":

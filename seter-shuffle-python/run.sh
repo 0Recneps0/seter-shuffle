@@ -33,9 +33,84 @@
 #                                   stamps the playlist description
 #                                   "Last reshuffled: <date/time>"
 #                                   best-effort (never fails the apply)
+#   ./run.sh shuffle-preview [playlist] [size]
+#                                   print the would-be shuffle order
+#                                   (first 25 songs plus the full-list
+#                                   spacing summary), change nothing:
+#                                   no mapping probe, no apply, no
+#                                   lock, so it can run while a build
+#                                   holds the lock; the order is a
+#                                   fresh random draw, so it shows
+#                                   what a shuffle looks like, not
+#                                   the exact order a later shuffle
+#                                   will apply (same as flowPreview
+#                                   and rediscover-preview)
 #   ./run.sh rediscover-preview     print Rediscover picks, change nothing
 #   ./run.sh rediscover             refresh "SeTeR Rediscover" and record
 #                                   history ONLY after a successful apply
+#   ./run.sh daily [playlist]       the daily run (what daily.sh calls:
+#                                   daily.sh is a shortcut for this):
+#                                   auto self-probe each target, dedupe,
+#                                   shuffle, flow, rediscover, and a
+#                                   once-a-day library manifest; AI
+#                                   tagging is always on for the daily
+#                                   run; logs to $STATE/daily.log
+#   ./run.sh daily-status           read-only daily health report: plist,
+#                                   loaded job, last run, AI state,
+#                                   newest manifest; changes nothing
+#   ./run.sh options-page [port]    the Options page: the same 19
+#                                   settings as the terminal Options
+#                                   submenu, as an HTML page with
+#                                   real buttons, toggles, dropdowns
+#                                   and number inputs, served on
+#                                   127.0.0.1 only (default port
+#                                   8901, next free port if busy);
+#                                   changes save as they are made,
+#                                   through the same files the menu
+#                                   writes, so the page and the menu
+#                                   always agree. Stop the server
+#                                   with Ctrl-C. options-state and
+#                                   options-set are the page's
+#                                   plumbing (read all settings as
+#                                   JSON / apply one validated
+#                                   change); they print only their
+#                                   result on stdout.
+#   ./run.sh fetch-features [limit]
+#   ./run.sh fetch-features deezer [limit]
+#                                   fetch measured song features
+#                                   (ReccoBeats via Spotify matches +
+#                                   Apple 30s preview analysis,
+#                                   key-free) into the AI state dir's
+#                                   song-features.json; confidence-
+#                                   fused, skips cached songs and
+#                                   failures, never touches a
+#                                   playlist; limit caps attempted
+#                                   songs. The deezer form is
+#                                   explicit only: panel-only Deezer
+#                                   bpm/gain (no energy vote), a
+#                                   one-time backfill before Deezer's
+#                                   unauthenticated API ends
+#                                   (expected Jan 2027); chunk it
+#                                   with a limit, e.g.
+#                                   fetch-features deezer 50.
+#   ./run.sh fetch-overviews [limit]
+#                                   fetch song overviews (Wikipedia +
+#                                   MusicBrainz, key-free) for library
+#                                   songs with no cached .txt, into
+#                                   the AI state dir's song-overviews/;
+#                                   vibe-first notes the AI tagger
+#                                   reads as context. Skips cached
+#                                   songs and failures, never touches
+#                                   a playlist; limit caps the fetch.
+#   ./run.sh organize               move loose *.bak-YYYYMMDD-HHMMSS
+#                                   files into previous-versions/<stamp>/
+#                                   buckets; moves only, never deletes
+#   ./run.sh backups [playlist]     read-only list of restore points:
+#                                   the playlist's main backup, .prev,
+#                                   .pre-undo / .fix-snapshot, and
+#                                   per-run snapshots, each with song
+#                                   count and time; with no playlist,
+#                                   every backup-*.txt in $STATE
 #   ./run.sh undo <playlist>        restore a playlist from its last backup
 #   ./run.sh dedupe <playlist>      remove duplicate entries from a
 #                                   playlist in place (unique songs,
@@ -232,8 +307,15 @@ fi
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BRIDGE="$ROOT/bridge"
-STATE="$HOME/Library/Logs/seter-shuffle-python"
+# SETER_STATE_DIR is a test hook (and the daily run's state
+# override): when set, state, logs, mappings, and the lock all
+# live there instead of ~/Library/Logs/seter-shuffle-python.
+STATE="${SETER_STATE_DIR:-$HOME/Library/Logs/seter-shuffle-python}"
 LOG="$STATE/run.log"
+# The daily run logs to daily.log, not run.log (exp-2026-11-26.1,
+# when daily.sh became a shortcut for run.sh daily): $1 is known
+# this early, and the python check below already logs.
+if [ "${1:-}" = "daily" ]; then LOG="$STATE/daily.log"; fi
 HISTORY="$HOME/Documents/SeTeRShuffle/rediscover-history.tsv"
 # What counts as a duplicate for `dedupe` (and the daily dedupe step):
 #   song (default) = same Music track ID, OR same artist + title (and
@@ -312,7 +394,16 @@ mapping_file_for() {
 # check-python.sh itself, so this split is safe.
 CHECK_OUT="$(bash "$ROOT/check-python.sh")" || exit 2
 PY="${CHECK_OUT%% *}"
-log "python: $CHECK_OUT"
+# Machine-readable subcommands (options-state, options-set) print
+# only their result on stdout: the python line goes to the log
+# file only for them, never to the terminal, or it would corrupt
+# the JSON the options page parses. Every other command keeps
+# the line on the terminal as before.
+if [ "${1:-}" = "options-state" ] || [ "${1:-}" = "options-set" ]; then
+  printf '%s python: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$CHECK_OUT" >> "$LOG"
+else
+  log "python: $CHECK_OUT"
+fi
 
 # Persisted options (menu Options submenu, v3.0.11 exp
 # 2026-11-20.3). Three small files under the SeTeRShuffle
@@ -320,6 +411,9 @@ log "python: $CHECK_OUT"
 # the same dir the AI marker and tag cache already use;
 # SETER_AI_DIR is a test hook, never set by a real run):
 #   ai-enabled             empty marker: AI tagging for Flow is on
+#   ai-overviews-off       empty marker: song overviews are NOT sent
+#                          to the tagger (default is on, so the
+#                          marker only exists to turn them off)
 #   split-collabs-enabled  empty marker: "A & B" counts as artist "A"
 #   probe-max-age-hours    one number 0-40: the daily run skips a
 #                          target's self-probe while its mapping is
@@ -370,6 +464,50 @@ options_set_ai() {
     touch "$dir/ai-enabled" || return 1
   else
     rm -f "$dir/ai-enabled"
+  fi
+  return 0
+}
+
+# Effective song-overviews state (2026-12-04 experimental): a
+# recognized SETER_AI_OVERVIEWS value decides, otherwise the
+# ai-overviews-off marker file. The default is ON (no marker
+# file), so the toggle writes a marker only to turn them off:
+# overviews only exist if Spencer ran fetch-overviews, and a
+# song without one tags exactly as before.
+options_overviews_on() {
+  local flag
+  flag="$(printf '%s' "${SETER_AI_OVERVIEWS:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$flag" in
+    1|true|yes|on) return 0 ;;
+    0|false|no|off) return 1 ;;
+  esac
+  [ ! -f "$(options_dir)/ai-overviews-off" ]
+}
+
+# Whether SETER_AI_OVERVIEWS was set before this process started
+# (OPTIONS_AI_OVERVIEWS_ENV_SET, recorded by
+# load_persisted_options), so the menu/page must not pretend a
+# toggle changes anything. This must be the marker, not the
+# value: load_persisted_options exports SETER_AI_OVERVIEWS=0/1
+# from the marker file when the env was NOT set, so a
+# value-based check would always claim the env wins and the
+# toggle could never work (found 2026-12-04 by the Options
+# page tests; the menu's choice 19 had the same bug).
+options_overviews_env_set() {
+  [ -n "${OPTIONS_AI_OVERVIEWS_ENV_SET:-}" ]
+}
+
+options_set_overviews() {
+  local dir
+  dir="$(options_dir)"
+  if [ "$1" = "on" ]; then
+    mkdir -p "$dir" || return 1
+    rm -f "$dir/ai-overviews-off"
+    export SETER_AI_OVERVIEWS=1
+  else
+    mkdir -p "$dir" || return 1
+    touch "$dir/ai-overviews-off" || return 1
+    export SETER_AI_OVERVIEWS=0
   fi
   return 0
 }
@@ -592,7 +730,7 @@ options_read_int_file() {
     val="${val#0}"
   done
   case "$val" in
-    ?????*) printf '%s' "$hi"; return 0 ;;
+    ??????*) printf '%s' "$hi"; return 0 ;;
   esac
   if [ "$val" -gt "$hi" ]; then
     printf '%s' "$hi"
@@ -767,6 +905,36 @@ options_set_flow_pool_max() {
   return 1
 }
 
+# Effective Flow arc shape (arc/rise/fall/wave, default arc). This
+# is Settings.flow_shape: arc = the fixed 45..90..40 rise-then-fall,
+# rise = a steady 40..90 climb, fall = a steady 90..40 wind-down,
+# wave = two peaks (45..90..55..90..40). Anything unreadable or
+# unknown reads as arc, so a hand edit can never break Flow.
+options_flow_shape() {
+  local val
+  val="$(options_read_file flow-shape | tr '[:upper:]' '[:lower:]')"
+  case "$val" in
+    arc|rise|fall|wave) printf '%s' "$val"; return 0 ;;
+  esac
+  printf 'arc'
+}
+
+options_set_flow_shape() {
+  if options_write_file flow-shape "$1"; then export SETER_FLOW_SHAPE="$1"; return 0; fi
+  return 1
+}
+
+# Effective Flow skip-recent in days (0-90, default 0 = off):
+# songs played within this many days are left out of a Flow set.
+options_flow_skip_recent_days() {
+  options_read_int_file flow-skip-recent-days 0 0 90
+}
+
+options_set_flow_skip_recent_days() {
+  if options_write_file flow-skip-recent-days "$1"; then export SETER_FLOW_SKIP_RECENT_DAYS="$1"; return 0; fi
+  return 1
+}
+
 options_set_artist_spacing() {
   if options_write_file artist-spacing "$1"; then export SETER_ARTIST_SPACING="$1"; return 0; fi
   return 1
@@ -784,6 +952,92 @@ options_set_rediscover_max_per_artist() {
 
 options_set_rediscover_cooldown_days() {
   if options_write_file rediscover-cooldown-days "$1"; then export SETER_REDISCOVER_COOLDOWN_DAYS="$1"; return 0; fi
+  return 1
+}
+
+options_ai_batch_size() {
+  options_read_int_file ai-batch-size 20 1 50
+}
+
+options_set_ai_batch_size() {
+  if options_write_file ai-batch-size "$1"; then export SETER_AI_BATCH_SIZE="$1"; return 0; fi
+  return 1
+}
+
+options_shuffle_size() {
+  options_read_int_file shuffle-size 0 0 10000
+}
+
+options_set_shuffle_size() {
+  if options_write_file shuffle-size "$1"; then export SETER_SHUFFLE_SIZE="$1"; return 0; fi
+  return 1
+}
+
+options_rediscover_max() {
+  options_read_int_file rediscover-max 500 5 1000
+}
+
+options_set_rediscover_max() {
+  if options_write_file rediscover-max "$1"; then export SETER_REDISCOVER_MAX="$1"; return 0; fi
+  return 1
+}
+
+options_sync_bar_on() {
+  if [ -n "${OPTIONS_NO_SYNC_BAR_ENV_SET:-}" ]; then
+    case "$(printf '%s' "${SETER_NO_SYNC_BAR:-}" | tr '[:upper:]' '[:lower:]')" in
+      1|true|yes|on) return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  [ ! -f "$(options_dir)/sync-bar-off" ]
+}
+
+options_set_sync_bar() {
+  local dir
+  dir="$(options_dir)"
+  if [ "$1" = "on" ]; then
+    mkdir -p "$dir" || return 1
+    rm -f "$dir/sync-bar-off"
+    export SETER_NO_SYNC_BAR=0
+  else
+    mkdir -p "$dir" || return 1
+    touch "$dir/sync-bar-off" || return 1
+    export SETER_NO_SYNC_BAR=1
+  fi
+  return 0
+}
+
+options_selfheal_on() {
+  if [ -n "${OPTIONS_NO_DAILY_SELFHEAL_ENV_SET:-}" ]; then
+    case "$(printf '%s' "${SETER_NO_DAILY_SELFHEAL:-}" | tr '[:upper:]' '[:lower:]')" in
+      1|true|yes|on) return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  [ ! -f "$(options_dir)/daily-selfheal-off" ]
+}
+
+options_set_selfheal() {
+  local dir
+  dir="$(options_dir)"
+  if [ "$1" = "on" ]; then
+    mkdir -p "$dir" || return 1
+    rm -f "$dir/daily-selfheal-off"
+    export SETER_NO_DAILY_SELFHEAL=0
+  else
+    mkdir -p "$dir" || return 1
+    touch "$dir/daily-selfheal-off" || return 1
+    export SETER_NO_DAILY_SELFHEAL=1
+  fi
+  return 0
+}
+
+options_sync_timeout_seconds() {
+  options_read_int_file sync-timeout-seconds 900 60 7200
+}
+
+options_set_sync_timeout_seconds() {
+  if options_write_file sync-timeout-seconds "$1"; then export SETER_SYNC_TIMEOUT_SECONDS="$1"; return 0; fi
   return 1
 }
 
@@ -806,7 +1060,7 @@ options_validate_number() {
     val="${val#0}"
   done
   case "$val" in
-    ?????*) return 1 ;;
+    ??????*) return 1 ;;
   esac
   if [ "$val" -lt "$lo" ] || [ "$val" -gt "$hi" ]; then
     return 1
@@ -919,6 +1173,13 @@ load_persisted_options() {
   else
     export SETER_AI_MOOD_COST="$(options_ai_mood_cost)"
   fi
+  if [ -n "${SETER_AI_OVERVIEWS:-}" ]; then
+    OPTIONS_AI_OVERVIEWS_ENV_SET=1
+  elif [ -f "$(options_dir)/ai-overviews-off" ]; then
+    export SETER_AI_OVERVIEWS=0
+  else
+    export SETER_AI_OVERVIEWS=1
+  fi
   if [ -n "${SETER_FLOW_SIZE:-}" ]; then
     OPTIONS_FLOW_SIZE_ENV_SET=1
   else
@@ -928,6 +1189,16 @@ load_persisted_options() {
     OPTIONS_FLOW_POOL_MAX_ENV_SET=1
   else
     export SETER_FLOW_POOL_MAX="$(options_flow_pool_max)"
+  fi
+  if [ -n "${SETER_FLOW_SHAPE:-}" ]; then
+    OPTIONS_FLOW_SHAPE_ENV_SET=1
+  else
+    export SETER_FLOW_SHAPE="$(options_flow_shape)"
+  fi
+  if [ -n "${SETER_FLOW_SKIP_RECENT_DAYS:-}" ]; then
+    OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET=1
+  else
+    export SETER_FLOW_SKIP_RECENT_DAYS="$(options_flow_skip_recent_days)"
   fi
   if [ -n "${SETER_ARTIST_SPACING:-}" ]; then
     OPTIONS_ARTIST_SPACING_ENV_SET=1
@@ -968,9 +1239,126 @@ load_persisted_options() {
   elif [ -f "$(options_dir)/dedupe-match" ]; then
     DEDUPE_MATCH="$(options_dedupe_match)"
   fi
+  if [ -n "${SETER_AI_BATCH_SIZE:-}" ]; then
+    OPTIONS_AI_BATCH_SIZE_ENV_SET=1
+  else
+    export SETER_AI_BATCH_SIZE="$(options_ai_batch_size)"
+  fi
+  if [ -n "${SETER_SHUFFLE_SIZE:-}" ]; then
+    OPTIONS_SHUFFLE_SIZE_ENV_SET=1
+  elif [ -f "$(options_dir)/shuffle-size" ]; then
+    local _ss
+    _ss="$(options_shuffle_size)"
+    if [ "$_ss" -gt 0 ]; then
+      export SETER_SHUFFLE_SIZE="$_ss"
+    fi
+  fi
+  if [ -n "${SETER_REDISCOVER_MAX:-}" ]; then
+    OPTIONS_REDISCOVER_MAX_ENV_SET=1
+  else
+    export SETER_REDISCOVER_MAX="$(options_rediscover_max)"
+  fi
+  if [ -n "${SETER_NO_SYNC_BAR:-}" ]; then
+    OPTIONS_NO_SYNC_BAR_ENV_SET=1
+  elif [ -f "$(options_dir)/sync-bar-off" ]; then
+    export SETER_NO_SYNC_BAR=1
+  fi
+  if [ -n "${SETER_NO_DAILY_SELFHEAL:-}" ]; then
+    OPTIONS_NO_DAILY_SELFHEAL_ENV_SET=1
+  elif [ -f "$(options_dir)/daily-selfheal-off" ]; then
+    export SETER_NO_DAILY_SELFHEAL=1
+  fi
+  if [ -n "${SETER_SYNC_TIMEOUT_SECONDS:-}" ]; then
+    OPTIONS_SYNC_TIMEOUT_ENV_SET=1
+  else
+    export SETER_SYNC_TIMEOUT_SECONDS="$(options_sync_timeout_seconds)"
+  fi
   return 0
 }
 load_persisted_options
+
+# ---- daily self-heal (exp-2026-12-04) ------------------------------
+# The 8am launchd job com.seter.python.daily fired Nov 2, 4 and 7
+# 2026, then never again: the plist sat there looking fine while
+# the job was not loaded, so nothing ran and nobody noticed until
+# Spencer said he always runs it manually. A plist on disk is not
+# a loaded job. On every interactive manual invocation, check
+# whether the job is loaded; if the plist exists but the job is
+# not loaded, reload it (same bootout then bootstrap/load
+# sequence setup-python.sh uses) and verify. Fail-soft is
+# mandatory: this runs before the lock, so any error here must
+# never break the run that follows. It logs to the log file only,
+# never to stdout (report commands print to stdout), and it logs
+# nothing at all when the job is already loaded. Skipped when:
+# stdin is not a terminal (launchd, scripts, pipes), a locked
+# parent already holds the run (daily.sh children, self-probe
+# children), launchctl is missing (not macOS), the plist is
+# missing (nothing to reload; re-run setup-python.sh), the
+# command is daily-status (read-only: it reports, never repairs),
+# or SETER_NO_DAILY_SELFHEAL=1. SETER_DAILY_SELFHEAL_FORCE=1 is
+# a test-only override for the terminal gate. Never touches the
+# v2.6 job com.seter.daily or any other job.
+DAILY_SELFHEAL_LABEL="com.seter.python.daily"
+daily_selfheal() {
+  [ "${SETER_NO_DAILY_SELFHEAL:-}" = "1" ] && return 0
+  [ "$CMD" = "daily-status" ] && return 0
+  [ -n "${SETER_LOCK_HELD:-}" ] && return 0
+  if [ -z "${SETER_DAILY_SELFHEAL_FORCE:-}" ]; then
+    [ -t 0 ] || return 0
+  fi
+  command -v launchctl >/dev/null 2>&1 || return 0
+  local plist_dir plist uid
+  plist_dir="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
+  plist="$plist_dir/$DAILY_SELFHEAL_LABEL.plist"
+  [ -f "$plist" ] || return 0
+  if launchctl list 2>/dev/null | grep -qF "$DAILY_SELFHEAL_LABEL"; then
+    return 0
+  fi
+  uid="$(id -u 2>/dev/null || echo "")"
+  if [ -n "$uid" ]; then
+    launchctl bootout "gui/$uid" "$plist" >/dev/null 2>&1 || launchctl unload "$plist" >/dev/null 2>&1 || true
+    if launchctl bootstrap "gui/$uid" "$plist" >/dev/null 2>&1; then
+      :
+    else
+      launchctl load "$plist" >/dev/null 2>&1 || true
+    fi
+  else
+    launchctl load "$plist" >/dev/null 2>&1 || true
+  fi
+  if launchctl list 2>/dev/null | grep -qF "$DAILY_SELFHEAL_LABEL"; then
+    printf '%s daily self-heal: %s was not loaded; reloaded it (plist %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$DAILY_SELFHEAL_LABEL" "$plist" >> "$LOG" 2>/dev/null || true
+  else
+    printf '%s daily self-heal: %s is not loaded and reload failed; re-run ./setup-python.sh (or: launchctl load %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$DAILY_SELFHEAL_LABEL" "$plist" >> "$LOG" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# ---- post-daily iCloud sync bar (EXPERIMENTAL 2026-12-04) ----------
+# After the daily run applies new playlist orders, iCloud Music
+# Library still has to carry them to the phone and the web, and
+# opening Music on the phone meanwhile can duplicate songs. The
+# bar polls the sync-status bridge (cloud status counts, the only
+# sync signal Music exposes to scripting) and prints a live
+# progress bar until the upload queue is empty. It never claims
+# "fully synced / safe to use your phone": playlist-order
+# propagation has no measurable signal (2026-12-22: queue empty,
+# phone still on the old order), so the final line names the
+# phone playlist-top check instead. It is read-only
+# and can never break the daily run: the caller guards the call,
+# and every outcome (synced, partial, skipped, unavailable) is a
+# plain status, never fatal. Exit codes: 0 synced, 1 still
+# syncing after the cap, 2 iCloud looks off, 3 bridge unreadable.
+# SETER_NO_SYNC_BAR=1 skips the bar (one line says so). Timing
+# knobs (same names the Python module reads):
+# SETER_SYNC_POLL_SECONDS, SETER_SYNC_TIMEOUT_SECONDS,
+# SETER_SYNC_SETTLE_SECONDS.
+sync_bar() {
+  if [ "${SETER_NO_SYNC_BAR:-}" = "1" ]; then
+    echo "sync bar skipped (SETER_NO_SYNC_BAR=1); check with ./run.sh sync-status"
+    return 0
+  fi
+  "$PY" -m seter_shuffle.sync_progress --bridge "$BRIDGE/sync-status.applescript"
+}
 
 # Bare ./run.sh opens the interactive menu when stdin is a
 # terminal (v3.0.11 exp 2026-11-20.3): double-clicking the
@@ -985,12 +1373,16 @@ else
   CMD="${1:-}"
 fi
 case "$CMD" in
-  audit|flowPreview|flow|shuffle|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu) ;;
+  audit|data-quality|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
   *)
-    echo "usage: $0 {audit|flowPreview|flow|shuffle [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|data-quality|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|fetch-features deezer [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
+
+# The daily self-heal runs before the lock: a repair here must
+# never stop the run, so the call itself is guarded too.
+daily_selfheal || true
 
 # ---- single-run lock (v3.0.11) ------------------------------------
 # Two runs touching Music at once (a manual run during the daily job, a
@@ -1047,8 +1439,11 @@ acquire_lock() {
 
 # Read-only commands (and the menu, whose children lock themselves) skip
 # the lock; everything that can change a playlist takes it.
+# daily is listed here too, but only because it takes the lock
+# itself below: a dry run must skip the lock, and a refusal must
+# say DAILY SKIPPED, which the generic refusal cannot.
 case "$CMD" in
-  audit|flowPreview|rediscover-preview|menu) ;;
+  audit|data-quality|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
   *)
     if ! acquire_lock "run.sh $CMD"; then
       echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
@@ -1145,6 +1540,844 @@ if [ "$CMD" = "probe-keep" ]; then
   log "GATE FAILED: probe playlist order (kept, ambiguous or failed); delete the probe playlist in Music if one remains"
   exit 1
 fi
+
+# ---- daily mode (exp-2026-11-26.1) ------------------------------------
+# The daily run, matching stable v2.6's daily behavior as closely as
+# the Python build allows. This used to be daily.sh; since
+# exp-2026-11-26.1 it lives here as `run.sh daily`, and daily.sh
+# is only a shortcut that execs it. The plist still calls
+# daily.sh with the playlist arg, so the interface is unchanged:
+#   ./run.sh daily "My New Sandwich Recipe"
+#   ./run.sh daily                      # default playlist, same name
+#   1. Save a once-a-day library manifest (ID, artist, album, title),
+#      kept 14 days, under the install directory's backups/.
+#   2. Dedupe the daily playlist (no-op when it is already clean),
+#      then shuffle it in place (v2.6 dailyRemoveDuplicates = true).
+#   3. Refresh the Flow target playlist (the target and the
+#      source pool are configurable, default "SeTeR Flow" from
+#      the whole library).
+#   4. Refresh "SeTeR Rediscover" and record history only after a
+#      successful apply (run.sh does that part).
+#   Shuffle, Flow, and Rediscover each stamp their playlist
+#   description "Last reshuffled: <Mac local date/time at the
+#   verified apply>", so every daily-refreshed playlist shows that
+#   morning's time, not a stale manual-run time. Dedupe does not stamp.
+#
+# HARD RULES (do not weaken these for convenience):
+# - This run AUTO SELF-PROBES (v3.0.2). Before the mapping
+#   check, it runs ./run.sh selfprobe on EACH target it touches
+#   (the daily playlist, the Flow target, AND "SeTeR Rediscover"), refreshing that
+#   target's per-target mapping from the target itself, under
+#   the target's own sort, which Music remembers per playlist.
+#   That is why an automated probe is safe here when it was not
+#   before: the old ban was on auto-probing a THROWAWAY, whose
+#   sort nobody just verified, which is exactly how the
+#   2026-10-29 mapping-transfer failure happened (a mapping
+#   measured on one playlist's sort used for another's). A
+#   self-probe cannot transfer: the mapping it measures is the
+#   target's own, by construction. The 48-hour manual-probe
+#   chore is gone, but the mapping gate is NOT dropped: after
+#   the self-probes, the run still refuses unless each target
+#   has a fresh, correctly-targeted, forward/reversed mapping,
+#   and verify-after still fails closed if a sort changed
+#   mid-run, so a stale mapping costs a refused run, never a
+#   corrupted playlist. It never falls back to another target's
+#   mapping, and it never uses a fresh throwaway probe.
+# - If a self-probe fails for either target, the daily run
+#   fails closed BEFORE any build, dedupe, or Rediscover step,
+#   and BEFORE probing the other target (the two probes share
+#   one snapshot file, $STATE/sort-probe-snapshot.txt, so a
+#   second probe would overwrite the snapshot needed to
+#   restore the first target). The failure log names the
+#   target and the snapshot path, and the restore command.
+#   A self-probe snapshots the target first, builds a
+#   rotation, restores the snapshot under the measured mapping,
+#   and verifies the restore before returning OK; a failed
+#   restore leaves the target holding the rotation order, with
+#   the snapshot named, recoverable via
+#   ./run.sh restore <target> <snapshot>. An "other" mapping
+#   is still an abort, never a build.
+# - IN-PLACE DEDUPE BREAKS THE OLD DEADLOCK (v3.0.9,
+#   superseding presence dedupe v3.0.8 and trial-dedupe
+#   v3.0.4): the duplicate-entry refusal is unchanged, so a
+#   self-probe on a playlist with duplicate entries still
+#   refuses and changes nothing. But the daily run no longer
+#   stops there: when ANY target's probe refuses ONLY
+#   on duplicate entries (the probe output says so), the
+#   daily run attempts ./run.sh dedupe on that target,
+#   which deletes only the duplicate entries in place and
+#   records no mapping, then re-probes the clean target
+#   once for a fresh mapping. A probe failure for any other
+#   reason still stops the run immediately, a failed
+#   in-place dedupe stops it before shuffle, flow, and
+#   rediscover, and a re-probe that still refuses (or
+#   fails any other way) stops it with no second dedupe
+#   attempt. EXPERIMENTAL 2026-10-31: this fallback used
+#   to cover only the daily playlist, so on 2026-10-31 the
+#   daily run cleaned the main playlist, then exited at
+#   the Rediscover probe's duplicate refusal before
+#   shuffle, flow, or rediscover ever ran. Rediscover and
+#   Flow are generated playlists, but a doubled generated
+#   playlist stalls the whole daily run the same way a
+#   doubled main playlist does, and in-place dedupe is
+#   the same safe repair for them (snapshot before,
+#   verified after, 0 rebuilds, no mapping recorded).
+#   The re-probe after a fallback dedupe is safe against
+#   the shared-snapshot rule below: the refused probe
+#   changed nothing and wrote no snapshot, so there is no
+#   pending restore for the re-probe to overwrite, and
+#   the re-probe is on the SAME target, never a different
+#   target while a restore is pending.
+# - Dry runs (SETER_DAILY_DRY_RUN=1, a test hook never used by
+#   launchd) do NOT run the self-probes, because a dry run
+#   changes nothing; they log the planned probes instead and
+#   then run the mapping check on the recorded mappings.
+# - This run NEVER touches the v2.6 install
+#   (~/Documents/SeTeRShuffle) or its launchd job (com.seter.daily).
+#   Migration disables that job only when migrate-to-python.sh is
+#   run explicitly with --confirm; this script does not do it.
+# - State, logs, and Rediscover history paths are the same ones
+#   run.sh uses, so the daily run and manual runs share backups
+#   and history instead of forking them.
+# - AI tagging is ALWAYS ON for the daily run (exp-2026-11-26.1):
+#   the daily path exports SETER_AI=1 before the flow step, so
+#   Flow tags with AI even if the ai-enabled marker file is
+#   gone. Manual runs are unchanged: they still follow the
+#   marker and SETER_AI.
+#
+# Test hooks (used by the unit tests only, never by launchd):
+#   SETER_STATE_DIR       override the state directory
+#   SETER_DAILY_DRY_RUN=1 pass the mapping pre-check, print the
+#                         planned steps, and exit 0 without
+#                         calling run.sh or Music at all (the auto
+#                         self-probes are logged as planned, not run).
+if [ "$CMD" = "daily" ]; then
+  DAILY_PLAYLIST="${2:-My New Sandwich Recipe}"
+  PLAYLIST="$DAILY_PLAYLIST"
+  BACKUP_DIR="${SETER_BACKUP_DIR:-$ROOT/backups}"
+  REDISCOVER_PLAYLIST="SeTeR Rediscover"
+  # FLOW_PLAYLIST and FLOW_SOURCE are set by load_flow_settings below
+  # (env wins, else the flow-target-playlist / flow-source-playlist
+  # files under the SeTeRShuffle settings dir, else "SeTeR Flow" /
+  # the whole library), so the daily run and the menu read the same
+  # settings and agree.
+
+  mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+
+  daily_die() { log "DAILY FAILED: $*"; notify "SeTeR Shuffle daily run failed: $*"; exit 1; }
+
+  # Probe cadence (v3.0.11). Default 0 = self-probe every target every
+  # day, exactly as before. SETER_PROBE_MAX_AGE_HOURS=N (1..40) skips a
+  # target's self-probe while its recorded mapping is younger than N
+  # hours: each probe rebuilds the playlist twice (rotate + restore),
+  # which is a lot of add/remove churn to sync every day. The mapping
+  # check below still refuses anything older than 48 hours, and the
+  # real build still verifies after writing and restores on failure.
+  # Persisted probe cadence (menu Options submenu, v3.0.11 exp
+  # 2026-11-20.3): the probe-max-age-hours file under the
+  # SeTeRShuffle settings dir (same dir the AI marker already
+  # uses; SETER_AI_DIR is a test hook, never set by a real run).
+  # An env var already set wins over the file, so a one-off
+  # override still works. The file holds one number; the
+  # validation below (non-numeric reads as 0, over 40 clamps to
+  # 40) covers a hand-edited file.
+  load_probe_max_age() {
+    local dir val
+    if [ -n "${SETER_PROBE_MAX_AGE_HOURS:-}" ]; then
+      return 0
+    fi
+    dir="${SETER_AI_DIR:-$HOME/Documents/SeTeRShuffle}"
+    if [ -f "$dir/probe-max-age-hours" ]; then
+      val="$(head -n 1 "$dir/probe-max-age-hours" 2>/dev/null | tr -d ' \t\r\n')"
+      case "$val" in
+        ''|*[!0-9]*) return 0 ;;
+      esac
+      export SETER_PROBE_MAX_AGE_HOURS="$val"
+    fi
+    return 0
+  }
+  load_probe_max_age
+  PROBE_MAX_AGE_HOURS="${SETER_PROBE_MAX_AGE_HOURS:-0}"
+  case "$PROBE_MAX_AGE_HOURS" in ''|*[!0-9]*) PROBE_MAX_AGE_HOURS=0 ;; esac
+  [ "$PROBE_MAX_AGE_HOURS" -gt 40 ] && PROBE_MAX_AGE_HOURS=40
+
+  # Flow playlists (v3.0.11 exp 2026-11-20.5): the Flow source pool
+  # and target playlist, mirroring run.sh's options_flow_source /
+  # options_flow_target. An env var already set wins over the file,
+  # so a one-off override still works; otherwise the
+  # flow-source-playlist / flow-target-playlist files under the
+  # SeTeRShuffle settings dir (same dir the probe-age file uses);
+  # absent files mean the whole library and "SeTeR Flow". A bad
+  # file (empty, or only whitespace) reads as the default, exactly
+  # as run.sh reads it, and "library" (any case) as the source
+  # means the whole library. The resolved values are exported so
+  # the run.sh flow step below (a child process) resolves the same
+  # settings: daily and menu can never disagree about which
+  # playlist Flow reads from or writes to.
+  load_flow_settings() {
+    local dir val lower trimmed
+    dir="${SETER_AI_DIR:-$HOME/Documents/SeTeRShuffle}"
+    if [ -n "${SETER_FLOW_SOURCE:-}" ]; then
+      val="$SETER_FLOW_SOURCE"
+    elif [ -f "$dir/flow-source-playlist" ]; then
+      val="$(head -n 1 "$dir/flow-source-playlist" 2>/dev/null)"
+      val="${val%$'\r'}"
+      val="$(printf '%s' "$val" | sed 's/[[:space:]]*$//')"
+    else
+      val="library"
+    fi
+    lower="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r')"
+    if [ -z "$lower" ] || [ "$lower" = "library" ]; then
+      export SETER_FLOW_SOURCE="library"
+    else
+      export SETER_FLOW_SOURCE="$val"
+    fi
+    if [ -n "${SETER_FLOW_TARGET:-}" ]; then
+      val="$SETER_FLOW_TARGET"
+    elif [ -f "$dir/flow-target-playlist" ]; then
+      val="$(head -n 1 "$dir/flow-target-playlist" 2>/dev/null)"
+      val="${val%$'\r'}"
+      val="$(printf '%s' "$val" | sed 's/[[:space:]]*$//')"
+    else
+      val="SeTeR Flow"
+    fi
+    trimmed="$(printf '%s' "$val" | tr -d ' \t\r')"
+    if [ -n "$trimmed" ]; then
+      export SETER_FLOW_TARGET="$val"
+    else
+      export SETER_FLOW_TARGET="SeTeR Flow"
+    fi
+    return 0
+  }
+  load_flow_settings
+  FLOW_SOURCE="$SETER_FLOW_SOURCE"
+  FLOW_PLAYLIST="$SETER_FLOW_TARGET"
+  if [ "$FLOW_SOURCE" = "library" ]; then
+    FLOW_SOURCE_LABEL="whole library"
+  else
+    FLOW_SOURCE_LABEL="'$FLOW_SOURCE'"
+  fi
+
+  # Auto self-probe one target before the mapping check. Return
+  # codes: 0 on success; 2 when the probe refused ONLY on
+  # duplicate entries (the caller may then try in-place
+  # dedupe, which is the one repair that does not need a probe); 1 on any other
+  # failure, in which case the whole daily run stops here: do not
+  # probe the other target (shared snapshot file), do not build
+  # anything. The probe output is captured to a file first so the
+  # duplicate wording can be checked without guessing from the
+  # exit code alone: a generic probe failure must never trigger
+  # a dedupe attempt.
+  auto_self_probe() {
+    local target="$1" snapshot probe_out
+    snapshot="$STATE/sort-probe-snapshot.txt"
+    probe_out="$STATE/daily-probe.out"
+    log "daily auto self-probe for '$target' (probing the target itself under its own sort)"
+    if "$ROOT/run.sh" selfprobe "$target" > "$probe_out" 2>&1; then
+      cat "$probe_out" >> "$LOG"
+      log "daily auto self-probe OK for '$target'"
+      return 0
+    fi
+    cat "$probe_out" >> "$LOG"
+    if grep -q "duplicate song entry" "$probe_out"; then
+      log "daily auto self-probe for '$target' refused on duplicate entries only; in-place dedupe will be attempted (it deletes only the duplicate entries, 0 rebuilds on success, and records no mapping)"
+      return 2
+    fi
+    log "DAILY FAILED: auto self-probe failed for '$target'; daily stopped before any build, dedupe, or rediscover, and before probing the other target."
+    log "DAILY FAILED: if the probe could not restore '$target', it may hold the rotation order; its snapshot is at $snapshot; restore it with ./run.sh restore '$target' '$snapshot', then re-run the daily run (it will self-probe again)."
+    return 1
+  }
+
+  # Probe one target, with the duplicate-only in-place dedupe
+  # fallback shared by all three daily targets (EXPERIMENTAL
+  # 2026-10-31; before this, only the daily playlist had it).
+  # Return codes: 0 when the target ends with a fresh mapping
+  # (probe OK, or dedupe succeeded and the re-probe passed);
+  # 1 on any failure, in which case the caller stops the whole
+  # daily run before probing another target or building
+  # anything. Exactly one dedupe attempt per target, ever: a
+  # re-probe that still refuses on duplicates means the dedupe
+  # did not clean the list, and trying dedupe again on top of
+  # that state would be guessing, so the run stops instead.
+  mapping_is_younger_than_cap() {
+    local target="$1" map_file ts
+    [ "$PROBE_MAX_AGE_HOURS" -gt 0 ] || return 1
+    map_file="$(mapping_file_for "$target")"
+    [ -f "$map_file" ] || return 1
+    ts="$(grep '^TIMESTAMP: ' "$map_file" | head -n 1 | sed 's/^TIMESTAMP: //')"
+    case "$ts" in ''|*[!0-9]*) return 1 ;; esac
+    [ $(( $(date +%s) - ts )) -lt $((PROBE_MAX_AGE_HOURS * 3600)) ]
+  }
+  probe_target() {
+    local target="$1" status=0
+    if mapping_is_younger_than_cap "$target"; then
+      log "daily self-probe skipped for '$target': mapping is under $PROBE_MAX_AGE_HOURS hours old (SETER_PROBE_MAX_AGE_HOURS)"
+      return 0
+    fi
+    auto_self_probe "$target" || status=$?
+    if [ "$status" = "0" ]; then
+      return 0
+    fi
+    if [ "$status" != "2" ]; then
+      return 1
+    fi
+    log "daily in-place dedupe attempt for '$target' (probe refused on duplicates)"
+    if ! "$ROOT/run.sh" dedupe "$target" >> "$LOG" 2>&1; then
+      log "DAILY FAILED: in-place dedupe failed for '$target'; daily stopped before shuffle, flow, and rediscover"
+      return 1
+    fi
+    log "daily in-place dedupe cleaned '$target'; re-probing the clean playlist for a fresh mapping"
+    status=0
+    auto_self_probe "$target" || status=$?
+    if [ "$status" = "0" ]; then
+      return 0
+    fi
+    if [ "$status" = "2" ]; then
+      log "DAILY FAILED: re-probe for '$target' still refused on duplicate entries after the fallback dedupe; daily stopped with no second dedupe attempt"
+    fi
+    return 1
+  }
+
+  # Refuse unless TARGET has a fresh, correctly-targeted mapping.
+  # Prints the manual self-probe command on failure (the daily run
+  # already auto self-probed by the time this runs, so reaching
+  # here means the probe passed but the recorded mapping is still
+  # not usable, which should not happen; the manual command is
+  # the fallback, not the normal path).
+  check_mapping() {
+    local target="$1" map_file mapping recorded_target sort_label ts now
+    map_file="$(mapping_file_for "$target")"
+    if [ ! -f "$map_file" ]; then
+      log "DAILY FAILED: no per-target sort mapping recorded for '$target'."
+      log "Run this by hand first (probe the target itself under its own sort):"
+      log "  ./run.sh selfprobe '$target'"
+      return 1
+    fi
+    mapping="$(grep '^MAPPING: ' "$map_file" | head -n 1 | sed 's/^MAPPING: //')"
+    recorded_target="$(grep '^TARGET: ' "$map_file" | head -n 1 | sed 's/^TARGET: //')"
+    sort_label="$(grep '^SORT: ' "$map_file" | head -n 1 | sed 's/^SORT: //')"
+    ts="$(grep '^TIMESTAMP: ' "$map_file" | head -n 1 | sed 's/^TIMESTAMP: //')"
+    now="$(date +%s)"
+    if [ "$mapping" != "forward" ] && [ "$mapping" != "reversed" ]; then
+      log "DAILY FAILED: recorded mapping for '$target' is not forward or reversed (got '$mapping'); re-run ./run.sh selfprobe '$target'."
+      return 1
+    fi
+    if [ "$recorded_target" != "$target" ]; then
+      log "DAILY FAILED: mapping file for '$target' names target '$recorded_target'; mappings do not transfer between targets; re-run ./run.sh selfprobe '$target'."
+      return 1
+    fi
+    if [ -z "$sort_label" ]; then
+      log "DAILY FAILED: recorded mapping for '$target' has no sort label; re-run ./run.sh selfprobe '$target'."
+      return 1
+    fi
+    case "$ts" in
+      ''|*[!0-9]*)
+        log "DAILY FAILED: recorded mapping for '$target' has no valid timestamp; re-run ./run.sh selfprobe '$target'."
+        return 1
+        ;;
+    esac
+    if [ $((now - ts)) -gt 172800 ]; then
+      log "DAILY FAILED: recorded mapping for '$target' is older than 48 hours; re-run ./run.sh selfprobe '$target'."
+      return 1
+    fi
+    log "daily mapping OK for '$target': $mapping (sort '$sort_label')"
+    return 0
+  }
+
+  # One run at a time. A dry run changes nothing, so it never locks.
+  # The lock itself is taken here, not by the generic lock above:
+  # a dry run must skip it, and a refusal must say DAILY SKIPPED.
+  # The top-level EXIT trap releases it; no second trap is set
+  # here, so the WORK cleanup in that trap is never dropped.
+  if [ -z "${SETER_DAILY_DRY_RUN:-}" ]; then
+    if ! acquire_lock "run.sh daily"; then
+      log "DAILY SKIPPED: another SeTeR run is in progress: $LOCK_HOLDER"
+      notify "SeTeR Shuffle daily run skipped: another run is in progress"
+      exit 3
+    fi
+  fi
+
+  log "daily run starting for playlist '$PLAYLIST'"
+
+  # Auto self-probe each target, in order, BEFORE the mapping
+  # check and before any build. A failure in any probe stops
+  # the run before the next probe (shared snapshot file) and
+  # before anything else is touched. A duplicate-only failure
+  # for any target triggers probe_target's in-place dedupe
+  # plus one re-probe (v3.0.9 for the daily playlist,
+  # EXPERIMENTAL 2026-10-31 for Rediscover and Flow): if the
+  # dedupe cleans the target and the re-probe passes, the run
+  # continues to the mapping check and the normal steps (the
+  # later dedupe step then no-ops); if the dedupe or the
+  # re-probe fails, the run stops before shuffle, flow, and
+  # rediscover. In-place dedupe itself records no mapping;
+  # the re-probe is what records the fresh mapping for the
+  # clean list, so the mapping check after it is not relying
+  # on a mapping that survived the refused probe.
+  if [ -n "${SETER_DAILY_DRY_RUN:-}" ]; then
+    log "dry run: auto self-probes skipped (dry runs change nothing); planned probes: '$PLAYLIST', '$REDISCOVER_PLAYLIST', '$FLOW_PLAYLIST'"
+  else
+    probe_target "$PLAYLIST" || exit 1
+    probe_target "$REDISCOVER_PLAYLIST" || exit 1
+    probe_target "$FLOW_PLAYLIST" || exit 1
+  fi
+
+  check_mapping "$PLAYLIST" || exit 1
+  check_mapping "$REDISCOVER_PLAYLIST" || exit 1
+  check_mapping "$FLOW_PLAYLIST" || exit 1
+
+  if [ -n "${SETER_DAILY_DRY_RUN:-}" ]; then
+    log "dry run: mappings OK; planned steps: library manifest, dedupe '$PLAYLIST', shuffle '$PLAYLIST', flow (source $FLOW_SOURCE_LABEL, target '$FLOW_PLAYLIST'), rediscover"
+    log "daily dry run done; nothing was changed"
+    exit 0
+  fi
+
+  # 1. Library manifest (once a day, kept 14 days). A manifest for
+  # today that already exists is left alone; the dump itself still
+  # goes through the bridge, so a failed dump fails the run here,
+  # before any playlist is touched.
+  TODAY="$(date +%Y-%m-%d)"
+  MANIFEST="$BACKUP_DIR/library-manifest-$TODAY.tsv"
+  if [ ! -f "$MANIFEST" ]; then
+    if ! osascript "$BRIDGE/dump-library.applescript" "$DUMP" 2>&1 | tee -a "$LOG"; then
+      daily_die "library dump for the daily manifest failed"
+    fi
+    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m seter_shuffle.cli library-manifest --library "$DUMP" --out "$MANIFEST" >> "$LOG" 2>&1 \
+      || daily_die "library manifest write failed"
+    log "daily manifest written: $MANIFEST"
+    find "$BACKUP_DIR" -name 'library-manifest-*.tsv' -mtime +14 -delete 2>/dev/null || true
+  else
+    log "daily manifest already exists for today: $MANIFEST"
+  fi
+
+  # 2-4. Dedupe, then shuffle, then Flow, then Rediscover. Each
+  # step goes through run.sh's own gates (fresh mapping,
+  # validate, snapshot, verify, restore on failure). Any failure
+  # stops the run here: a failed shuffle must not be followed by
+  # a Flow or Rediscover refresh that would burn cooldown on a
+  # half-done day. Shuffle, Flow, and Rediscover each stamp their
+  # playlist description with the verified apply's local time.
+  "$ROOT/run.sh" dedupe "$PLAYLIST" >> "$LOG" 2>&1 || daily_die "dedupe '$PLAYLIST' failed (see $LOG)"
+  log "daily dedupe done for '$PLAYLIST'"
+  "$ROOT/run.sh" shuffle "$PLAYLIST" >> "$LOG" 2>&1 || daily_die "shuffle '$PLAYLIST' failed (see $LOG)"
+  log "daily shuffle done for '$PLAYLIST'"
+  # AI is guaranteed on for the daily run: the marker file can be
+  # deleted, but the daily Flow still tags with AI. This export is
+  # daily-only; manual runs still follow the marker and SETER_AI.
+  export SETER_AI=1
+  log "daily run: AI tagging is on for this run (SETER_AI=1, even if the ai-enabled marker is gone)"
+  "$ROOT/run.sh" flow >> "$LOG" 2>&1 || daily_die "flow failed (see $LOG)"
+  log "daily flow done"
+  "$ROOT/run.sh" rediscover >> "$LOG" 2>&1 || daily_die "rediscover failed (see $LOG)"
+  log "daily rediscover done"
+
+  log "daily run done for '$PLAYLIST'"
+  # Sync bar (EXPERIMENTAL 2026-12-04): the playlists are applied
+  # and verified, so the lock is released first: the bar only
+  # reads cloud status, and holding the lock while it polls (up
+  # to 15 min) would refuse a manual run started during the wait.
+  # The bar can never break the daily run: its call is guarded,
+  # and any outcome is logged, not fatal. A second notification
+  # goes out only when the upload queue reads empty. That is not
+  # proof playlist order reached the phone (no such signal), so
+  # the wording says queue empty and to check the phone.
+  release_lock
+  sync_bar_status=0
+  sync_bar || sync_bar_status=$?
+  case "$sync_bar_status" in
+    0) log "sync bar: upload queue empty; playlist order on phone not measurable from here, check playlist top on phone" ;;
+    1) log "sync bar: sync still in progress after the wait; check with ./run.sh sync-status" ;;
+    2) log "sync bar: skipped (iCloud Music Library looks off)" ;;
+    *) log "sync bar: unavailable (could not read sync status)" ;;
+  esac
+  if [ "$sync_bar_status" = "0" ]; then
+    notify "SeTeR Shuffle: upload queue empty; check playlist top on your phone for the new order"
+  fi
+  notify "SeTeR Shuffle daily run done for $PLAYLIST"
+  exit 0
+fi
+# ---- end daily mode ----------------------------------------------------
+
+# ---- daily-status (exp-2026-11-26.1) -----------------------------------
+# Read-only daily health report: whether the daily launchd job is
+# installed and loaded, when it last ran and how it ended, whether
+# AI tagging is on, and how fresh the library manifest is. Prints
+# plain lines to stdout and exits 0; it takes no lock, dumps
+# nothing, and never touches a playlist or a setting file. The
+# launchctl check is Mac-only: where launchctl is missing or
+# `launchctl list` fails, it says so instead of failing.
+if [ "$CMD" = "daily-status" ]; then
+  DAILY_PLIST_DIR="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
+  DAILY_PLIST_PATH="$DAILY_PLIST_DIR/com.seter.python.daily.plist"
+  echo "install dir: $ROOT"
+  echo "daily plist: $DAILY_PLIST_PATH"
+  if [ -f "$DAILY_PLIST_PATH" ]; then
+    echo "daily plist: present"
+    plist_hour="$(grep -A1 '<key>Hour</key>' "$DAILY_PLIST_PATH" | grep '<integer>' | sed 's/[^0-9]//g' | head -n 1)"
+    plist_minute="$(grep -A1 '<key>Minute</key>' "$DAILY_PLIST_PATH" | grep '<integer>' | sed 's/[^0-9]//g' | head -n 1)"
+    case "$plist_hour" in ''|*[!0-9]*) plist_hour="?" ;; esac
+    case "$plist_minute" in ''|*[!0-9]*) plist_minute="?" ;; esac
+    if [ "$plist_minute" != "?" ]; then plist_minute="$(printf '%02d' "$plist_minute")"; fi
+    plist_args="$(sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/p' "$DAILY_PLIST_PATH" | sed -n 's/^[[:space:]]*<string>\(.*\)<\/string>[[:space:]]*$/\1/p')"
+    plist_script="$(printf '%s\n' "$plist_args" | grep 'daily\.sh$' | head -n 1)"
+    plist_playlist="$(printf '%s\n' "$plist_args" | tail -n 1)"
+    echo "daily schedule: $plist_hour:$plist_minute"
+    echo "daily script: ${plist_script:-unknown}"
+    echo "daily playlist: ${plist_playlist:-unknown}"
+  else
+    echo "daily plist: missing (no daily job installed)"
+    echo "daily schedule: unknown"
+    echo "daily script: unknown"
+    echo "daily playlist: unknown"
+  fi
+  if ! command -v launchctl >/dev/null 2>&1; then
+    echo "daily job loaded: cannot check on this system (no launchctl)"
+  elif launchctl_out="$(launchctl list 2>/dev/null)"; then
+    if printf '%s\n' "$launchctl_out" | grep -q 'com\.seter\.python\.daily'; then
+      echo "daily job loaded: yes"
+    else
+      echo "daily job loaded: no"
+    fi
+  else
+    echo "daily job loaded: cannot check on this system (launchctl list failed)"
+  fi
+  DAILY_LOG="$STATE/daily.log"
+  if [ ! -f "$DAILY_LOG" ]; then
+    echo "last daily run: no daily log yet"
+    echo "last daily outcome: unknown"
+  else
+    last_start="$(grep 'daily run starting' "$DAILY_LOG" | tail -n 1)"
+    if [ -z "$last_start" ]; then
+      echo "last daily run: no daily run recorded in $DAILY_LOG"
+      echo "last daily outcome: unknown"
+    else
+      echo "last daily run: $last_start"
+      start_line="$(grep -n 'daily run starting' "$DAILY_LOG" | tail -n 1 | cut -d: -f1)"
+      outcome_line="$(tail -n +"$start_line" "$DAILY_LOG" | grep -m1 -E 'daily run done|DAILY FAILED' || true)"
+      if [ -z "$outcome_line" ]; then
+        echo "last daily outcome: unknown (no outcome recorded after the last start; the run may still be in progress)"
+      elif printf '%s' "$outcome_line" | grep -q 'DAILY FAILED'; then
+        echo "last daily outcome: $outcome_line"
+      else
+        echo "last daily outcome: done"
+      fi
+    fi
+  fi
+  if [ -f "$(options_dir)/ai-enabled" ]; then
+    echo "AI marker: present ($(options_dir)/ai-enabled)"
+  else
+    echo "AI marker: absent"
+  fi
+  if [ -n "${SETER_AI:-}" ]; then
+    echo "SETER_AI: $SETER_AI"
+  else
+    echo "SETER_AI: unset"
+  fi
+  if options_ai_on; then
+    echo "AI tagging for Flow: on"
+  else
+    echo "AI tagging for Flow: off"
+  fi
+  # Newest manifest by filename date (the names sort
+  # chronologically). A plain glob loop, not ls: with pipefail a
+  # failing ls would end the report early under set -e.
+  newest_manifest=""
+  for manifest_file in "$ROOT/backups"/library-manifest-*.tsv; do
+    [ -f "$manifest_file" ] || continue
+    newest_manifest="$manifest_file"
+  done
+  if [ -n "$newest_manifest" ]; then
+    echo "newest library manifest: $(basename "$newest_manifest" .tsv | sed 's/^library-manifest-//')"
+  else
+    echo "newest library manifest: none"
+  fi
+  exit 0
+fi
+# ---- end daily-status --------------------------------------------------
+
+# ---- sync status (exp-2026-12-04) --------------------------------------
+# One-shot iCloud sync check: the same status the post-daily bar
+# polls, without waiting. Returns early like daily-status, before
+# the library dump: it never needs a dump (the sync-status bridge
+# reads cloud status directly), and a dump failure must never
+# hide a sync answer. Read-only, takes no lock, and always
+# exits 0 like daily-status: a pending sync is not a failure of
+# the command.
+if [ "$CMD" = "sync-status" ]; then
+  log "sync-status (no Music changes)"
+  "$PY" -m seter_shuffle.sync_progress --once --bridge "$BRIDGE/sync-status.applescript" || true
+  log "sync-status done; nothing was applied"
+  exit 0
+fi
+# ---- end sync-status ----------------------------------------------------
+
+# ---- options page plumbing (exp-2026-12-04) ---------------------------
+# The Options page is the same 19 settings as the terminal Options
+# submenu, as an HTML page with real buttons, toggles, dropdowns
+# and number inputs, served on 127.0.0.1 only by
+# seter_shuffle/options_page.py (standard library only, no
+# internet). The page never reads or writes a settings file
+# itself: it goes through options-state (read all settings as
+# one JSON object) and options-set (apply one validated change),
+# which use the same getters, validators and setters the menu
+# uses, so the page and the menu can never disagree about a
+# value, a range, or an environment override. Both print only
+# their result on stdout (the python line at startup already
+# goes to the log file only for them), so the page can parse
+# them. options-state and options-set take no lock: they only
+# touch settings files, which the setters already write
+# atomically (mktemp + mv), and the menu writes the same files
+# without a lock either. They never touch Music.
+#
+# JSON-escape one string for options-state output (no
+# surrounding quotes): backslash, double quote, newline, CR, tab.
+# Playlist names are the only values that can carry quotes; a
+# name with a newline cannot reach here (the getters read one
+# line), so the five escapes cover every real value.
+options_state() {
+  (
+    local _m
+    if [ -n "${ROOT:-}" ]; then
+      cd "$ROOT" || exit 1
+    fi
+    for _m in $(compgen -v OPTIONS_ || true); do
+      case "$_m" in
+        OPTIONS_*_ENV_SET)
+          if [ -n "${!_m:-}" ]; then export "$_m"; fi
+          ;;
+      esac
+    done
+    exec "${PY:-python3}" -m seter_shuffle.options state
+  )
+}
+
+options_set() {
+  (
+    local _m
+    if [ -n "${ROOT:-}" ]; then
+      cd "$ROOT" || exit 1
+    fi
+    for _m in $(compgen -v OPTIONS_ || true); do
+      case "$_m" in
+        OPTIONS_*_ENV_SET)
+          if [ -n "${!_m:-}" ]; then export "$_m"; fi
+          ;;
+      esac
+    done
+    exec "${PY:-python3}" -m seter_shuffle.options set "${1:-}" "${2:-}"
+  )
+}
+
+options_page_overrides_json() {
+  (
+    local _m
+    if [ -n "${ROOT:-}" ]; then
+      cd "$ROOT" || exit 1
+    fi
+    for _m in $(compgen -v OPTIONS_ || true); do
+      case "$_m" in
+        OPTIONS_*_ENV_SET)
+          if [ -n "${!_m:-}" ]; then export "$_m"; fi
+          ;;
+      esac
+    done
+    exec "${PY:-python3}" -m seter_shuffle.options overrides
+  )
+}
+
+if [ "$CMD" = "options-state" ]; then
+  options_state
+  exit 0
+fi
+
+if [ "$CMD" = "options-set" ]; then
+  if options_set "${2:-}" "${3:-}"; then
+    exit 0
+  else
+    exit 1
+  fi
+fi
+
+if [ "$CMD" = "options-page" ]; then
+  # First free port from the requested one upward (default
+  # 8901, or SETER_OPTIONS_PAGE_PORT): the server itself would
+  # fail on a busy port, but failing here prints a plain
+  # message instead of a traceback.
+  OPTIONS_PAGE_PORT="${2:-${SETER_OPTIONS_PAGE_PORT:-8901}}"
+  case "$OPTIONS_PAGE_PORT" in
+    ''|*[!0-9]*) OPTIONS_PAGE_PORT=8901 ;;
+  esac
+  if [ "$OPTIONS_PAGE_PORT" -lt 1 ] || [ "$OPTIONS_PAGE_PORT" -gt 65535 ]; then
+    OPTIONS_PAGE_PORT=8901
+  fi
+  OPTIONS_PAGE_TRIES=0
+  while [ "$OPTIONS_PAGE_TRIES" -lt 10 ]; do
+    if "$PY" -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1]))); s.close()' "$OPTIONS_PAGE_PORT" 2>/dev/null; then
+      break
+    fi
+    OPTIONS_PAGE_PORT=$((OPTIONS_PAGE_PORT + 1))
+    if [ "$OPTIONS_PAGE_PORT" -gt 65535 ]; then
+      OPTIONS_PAGE_PORT=8901
+    fi
+    OPTIONS_PAGE_TRIES=$((OPTIONS_PAGE_TRIES + 1))
+  done
+  if [ "$OPTIONS_PAGE_TRIES" -ge 10 ]; then
+    echo "could not find a free port for the options page (tried 10 from the requested port)." >&2
+    exit 1
+  fi
+  export SETER_OPTIONS_PAGE_OVERRIDES="$(options_page_overrides_json)"
+  printf 'Options page: http://127.0.0.1:%s/\n' "$OPTIONS_PAGE_PORT"
+  printf 'Changes save as you make them. Stop the server with Ctrl-C.\n'
+  if command -v open >/dev/null 2>&1; then
+    open "http://127.0.0.1:$OPTIONS_PAGE_PORT/" >/dev/null 2>&1 || true
+  fi
+  if "$PY" -m seter_shuffle.options_page --port "$OPTIONS_PAGE_PORT"; then
+    exit 0
+  else
+    exit 1
+  fi
+fi
+# ---- end options page plumbing ----------------------------------------
+
+# ---- organize (exp-2026-11-26.1) ---------------------------------------
+# Move loose *.bak-YYYYMMDD-HHMMSS files left by older installs into
+# previous-versions/<stamp>/ buckets, preserving each file's path
+# relative to the install dir (e.g. seter_shuffle/cli.py.bak-... ->
+# previous-versions/<stamp>/seter_shuffle/cli.py). Moves only:
+# nothing is deleted, no live file is touched, and the sweep stays
+# inside the install tree (top level, bridge/, seter_shuffle/), so
+# $STATE and the v2.6 install are never touched. A destination
+# that already exists is skipped, never overwritten, and reported.
+# setup-python.sh calls this after installing, so installing this
+# build organizes the mess left by earlier installs automatically.
+organize_previous_versions() {
+  local root="$1" moved=0 skipped=0 file rel base stamp dest destdir
+  while IFS= read -r -d '' file; do
+    rel="${file#$root/}"
+    base="$(basename "$file")"
+    stamp="${base##*.bak-}"
+    case "$stamp" in
+      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+      *) continue ;;
+    esac
+    dest="$root/previous-versions/$stamp/${rel%.bak-*}"
+    if [ -e "$dest" ]; then
+      printf 'organize: skipped %s (already in previous-versions/%s/)\n' "$rel" "$stamp"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    destdir="$(dirname "$dest")"
+    if ! mkdir -p "$destdir"; then
+      printf 'organize: could not create %s\n' "$destdir"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    if mv "$file" "$dest"; then
+      printf 'organize: moved %s -> previous-versions/%s/%s\n' "$rel" "$stamp" "${rel%.bak-*}"
+      moved=$((moved + 1))
+    else
+      printf 'organize: could not move %s\n' "$rel"
+      skipped=$((skipped + 1))
+    fi
+  done < <(find "$root" -maxdepth 2 -type f -name '*.bak-????????-??????' -print0 2>/dev/null)
+  printf 'organize: moved %s, skipped %s\n' "$moved" "$skipped"
+  return 0
+}
+
+if [ "$CMD" = "organize" ]; then
+  organize_previous_versions "$ROOT"
+  exit 0
+fi
+# ---- end organize ------------------------------------------------------
+
+# ---- backups (exp-2026-11-26.2) ------------------------------------------
+# Read-only list of restore points, so a bad build can be undone
+# without digging through $STATE by hand. `run.sh backups <playlist>`
+# lists that playlist's main backup, its .prev, its .pre-undo and
+# .fix-snapshot, and its per-run snapshots (newest first, 10 shown);
+# `run.sh backups` with no playlist lists every backup-*.txt file in
+# $STATE, newest first (20 shown). Each line names the file, its song
+# count (one persistent ID per line), and its modified time. Prints
+# plain lines to stdout and exits 0; it takes no lock, dumps nothing,
+# and never touches a playlist, a setting, or a backup file. A missing
+# main backup is reported as "none", not an error: undo already
+# refuses on a missing backup, and this command is how the user finds
+# which older file to feed `restore` instead. The per-playlist view
+# resolves the file through backup_path_for, so a playlist name with
+# spaces or slashes maps to the same sanitized file undo uses.
+describe_backup_file() {
+  local path="$1" label="$2" count when
+  if [ ! -f "$path" ]; then
+    printf '  %s: none\n' "$label"
+    return 0
+  fi
+  count="$(grep -c . "$path" || true)"
+  when="$(date -r "$path" '+%Y-%m-%d %H:%M' 2>/dev/null || echo unknown)"
+  if [ "$count" = "1" ]; then
+    printf '  %s: 1 song, %s, %s\n' "$label" "$when" "$path"
+  else
+    printf '  %s: %s songs, %s, %s\n' "$label" "$count" "$when" "$path"
+  fi
+  return 0
+}
+
+if [ "$CMD" = "backups" ]; then
+  PLAYLIST="${2:-}"
+  if [ -n "$PLAYLIST" ]; then
+    BACKUP="$(backup_path_for "$PLAYLIST")"
+    echo "backups for $PLAYLIST:"
+    describe_backup_file "$BACKUP" "main"
+    describe_backup_file "$BACKUP.prev" "previous"
+    describe_backup_file "$BACKUP.pre-undo" "pre-undo snapshot"
+    describe_backup_file "$BACKUP.fix-snapshot" "pre-restore snapshot"
+    # Per-run snapshots, newest first. A glob loop collects them in
+    # filename order (the run-<timestamp> names sort chronologically),
+    # then the array is walked backwards, so no ls is needed: with
+    # pipefail a failing ls would end the report early under set -e.
+    snaps=()
+    snap_count=0
+    for snap in "$BACKUP".run-*.txt; do
+      [ -f "$snap" ] || continue
+      snaps+=("$snap")
+      snap_count=$((snap_count + 1))
+    done
+    if [ "$snap_count" -eq 0 ]; then
+      echo "  run snapshots: none"
+    else
+      shown=0
+      for (( idx=snap_count - 1; idx >= 0; idx-- )); do
+        if [ "$shown" -ge 10 ]; then break; fi
+        describe_backup_file "${snaps[$idx]}" "run snapshot"
+        shown=$((shown + 1))
+      done
+      if [ "$snap_count" -gt 10 ]; then
+        echo "  ... and $((snap_count - 10)) older run snapshots"
+      fi
+    fi
+  else
+    echo "backups in $STATE:"
+    # Newest first needs ls -t here (a glob loop cannot order by
+    # time); the `|| true` keeps a no-match glob from ending the
+    # report under set -e, and tool-created backup filenames never
+    # contain whitespace, so line-based reads are safe.
+    shown=0
+    total=0
+    while IFS= read -r file; do
+      total=$((total + 1))
+      if [ "$shown" -lt 20 ]; then
+        describe_backup_file "$file" "$(basename "$file")"
+        shown=$((shown + 1))
+      fi
+    done < <(ls -t "$STATE"/backup-*.txt 2>/dev/null || true)
+    if [ "$total" -eq 0 ]; then
+      echo "  none"
+    elif [ "$total" -gt 20 ]; then
+      echo "  ... and $((total - 20)) more"
+    fi
+  fi
+  exit 0
+fi
+# ---- end backups -------------------------------------------------------
 
 # Read the recorded sort-matched mapping for one target, or refuse.
 # sortprobe writes the per-target file from mapping_file_for with
@@ -1495,7 +2728,7 @@ print_banner() {
   printf '%s%s%s%s%s\n' "${C_BOLD_MAGENTA:-}" "${C_ITALIC:-}" '  ▄     ▀██ ██      ██   ██       █   ██   █   ██   █   ██     ▄ ██   █  ▄' "${C_ITALIC_OFF:-}" "${C_RESET:-}"
   printf '%s%s%s%s%s\n' "${C_BOLD_MAGENTA:-}" "${C_ITALIC:-}" ' ██     ██ ██      ██   ██▄     ▄█   ██       ██       ██    ▄█ ██     ▄█' "${C_ITALIC_OFF:-}" "${C_RESET:-}"
   printf '%s%s%s%s%s\n' "${C_BOLD_MAGENTA:-}" "${C_ITALIC:-}" '█▀█████▀▄████▄  ▄████▄▄ ▀██████▀▀ ▄████▄   ▄████▄   ████████████████████' "${C_ITALIC_OFF:-}" "${C_RESET:-}"
-  printf '%s%s%s\n' "${C_DIM:-}" 'v3.5' "${C_RESET:-}"
+  printf '%s%s%s\n' "${C_DIM:-}" 'v4.0' "${C_RESET:-}"
 }
 
 # Prompt, validate, and save one numeric Options value. $1 =
@@ -1541,22 +2774,38 @@ menu_options_set_value() {
 
 menu_options() {
   local choice ai_state split_state featuring_state dedupe_state
+  local overviews_state
   local ai_blend ai_mood_cost flow_size flow_pool flow_source flow_target
-  local artist_spacing rediscover_size rediscover_max_per_artist
+  local flow_shape flow_skip_recent
+  local artist_spacing rediscover_size rediscover_max rediscover_max_per_artist
   local rediscover_cooldown rediscover_stale probe_age
+  local ai_batch_size shuffle_size sync_bar_state selfheal_state sync_timeout
+  local ai_note split_note batch_note shuffle_size_note red_max_cap_note
+  local sync_bar_note selfheal_note sync_timeout_note
   local new_val valid_rc env_note flow_source_note flow_target_note picked_lower
-  local blend_note mood_note size_note pool_note spacing_note
+  local next_shape
+  local blend_note mood_note size_note pool_note spacing_note shape_note
+  local skip_recent_note overviews_note
   local red_size_note red_max_note red_cool_note red_stale_note
   local feat_note dedupe_note
   while true; do
     if options_ai_on; then ai_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else ai_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    if options_overviews_on; then overviews_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else overviews_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_split_collabs_on; then split_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else split_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_featuring_on; then featuring_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else featuring_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    if options_sync_bar_on; then sync_bar_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else sync_bar_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    if options_selfheal_on; then selfheal_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else selfheal_state="${C_DIM:-}OFF${C_RESET:-}"; fi
+    ai_batch_size="$(options_ai_batch_size)"
+    shuffle_size="$(options_shuffle_size)"
+    rediscover_max="$(options_rediscover_max)"
+    sync_timeout="$(options_sync_timeout_seconds)"
     dedupe_state="$(options_dedupe_match)"
     ai_blend="$(options_ai_blend)"
     ai_mood_cost="$(options_ai_mood_cost)"
     flow_size="$(options_flow_size)"
     flow_pool="$(options_flow_pool_max)"
+    flow_shape="$(options_flow_shape)"
+    flow_skip_recent="$(options_flow_skip_recent_days)"
     flow_source="$(options_flow_source)"
     if [ "$flow_source" = "library" ]; then
       flow_source="Whole library"
@@ -1582,8 +2831,11 @@ menu_options() {
     fi
     blend_note="$(options_env_note SETER_AI_BLEND OPTIONS_AI_BLEND_ENV_SET)"
     mood_note="$(options_env_note SETER_AI_MOOD_COST OPTIONS_AI_MOOD_COST_ENV_SET)"
+    overviews_note="$(options_env_note SETER_AI_OVERVIEWS OPTIONS_AI_OVERVIEWS_ENV_SET)"
     size_note="$(options_env_note SETER_FLOW_SIZE OPTIONS_FLOW_SIZE_ENV_SET)"
     pool_note="$(options_env_note SETER_FLOW_POOL_MAX OPTIONS_FLOW_POOL_MAX_ENV_SET)"
+    shape_note="$(options_env_note SETER_FLOW_SHAPE OPTIONS_FLOW_SHAPE_ENV_SET)"
+    skip_recent_note="$(options_env_note SETER_FLOW_SKIP_RECENT_DAYS OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET)"
     spacing_note="$(options_env_note SETER_ARTIST_SPACING OPTIONS_ARTIST_SPACING_ENV_SET)"
     red_size_note="$(options_env_note SETER_REDISCOVER_SIZE OPTIONS_REDISCOVER_SIZE_ENV_SET)"
     red_max_note="$(options_env_note SETER_REDISCOVER_MAX_PER_ARTIST OPTIONS_REDISCOVER_MAX_PER_ARTIST_ENV_SET)"
@@ -1591,27 +2843,46 @@ menu_options() {
     red_stale_note="$(options_env_note SETER_REDISCOVER_STALE_DAYS OPTIONS_REDISCOVER_STALE_DAYS_ENV_SET)"
     feat_note="$(options_env_note SETER_FEATURING_SAME_ARTIST OPTIONS_FEATURING_ENV_SET)"
     dedupe_note="$(options_env_note SETER_DEDUPE_MATCH OPTIONS_DEDUPE_ENV_SET)"
+    ai_note=""
+    if options_ai_env_set; then ai_note=" ${C_DIM_YELLOW:-}(env SETER_AI=${SETER_AI:-} wins)${C_RESET:-}"; fi
+    split_note="$(options_env_note SETER_SPLIT_COLLABS OPTIONS_SPLIT_ENV_SET)"
+    batch_note="$(options_env_note SETER_AI_BATCH_SIZE OPTIONS_AI_BATCH_SIZE_ENV_SET)"
+    shuffle_size_note="$(options_env_note SETER_SHUFFLE_SIZE OPTIONS_SHUFFLE_SIZE_ENV_SET)"
+    red_max_cap_note="$(options_env_note SETER_REDISCOVER_MAX OPTIONS_REDISCOVER_MAX_ENV_SET)"
+    sync_bar_note="$(options_env_note SETER_NO_SYNC_BAR OPTIONS_NO_SYNC_BAR_ENV_SET)"
+    selfheal_note="$(options_env_note SETER_NO_DAILY_SELFHEAL OPTIONS_NO_DAILY_SELFHEAL_ENV_SET)"
+    sync_timeout_note="$(options_env_note SETER_SYNC_TIMEOUT_SECONDS OPTIONS_SYNC_TIMEOUT_ENV_SET)"
     printf '\n%s\n' "${C_BOLD:-}Options${C_RESET:-}"
     printf '%s\n' "${C_BOLD:-}  AI + Flow${C_RESET:-}"
-    printf '  AI tagging for Flow: %s\n' "$ai_state"
+    printf '  AI tagging for Flow: %s%s\n' "$ai_state" "$ai_note"
+    printf '  Song overviews for AI: %s%s\n' "$overviews_state" "$overviews_note"
     printf '  AI blend: %s%s%s (0-1)%s\n' "${C_CYAN:-}" "$ai_blend" "${C_RESET:-}" "$blend_note"
     printf '  AI mood cost: %s%s%s (0-10, 0 = moods do not steer Flow)%s\n' "${C_CYAN:-}" "$ai_mood_cost" "${C_RESET:-}" "$mood_note"
+    printf '  AI batch size: %s%s%s songs (1-50)%s\n' "${C_CYAN:-}" "$ai_batch_size" "${C_RESET:-}" "$batch_note"
     printf '  Flow size: %s%s%s songs (10-200)%s\n' "${C_CYAN:-}" "$flow_size" "${C_RESET:-}" "$size_note"
     printf '  Flow pool: %s%s%s songs (0-1000, 0 = no cap)%s\n' "${C_CYAN:-}" "$flow_pool" "${C_RESET:-}" "$pool_note"
+    printf '  Flow shape: %s%s%s (arc/rise/fall/wave)%s\n' "${C_CYAN:-}" "$flow_shape" "${C_RESET:-}" "$shape_note"
+    printf '  Flow skip recent: %s%s%s days (0-90, 0 = off)%s\n' "${C_CYAN:-}" "$flow_skip_recent" "${C_RESET:-}" "$skip_recent_note"
     printf '  Flow source: %s%s\n' "$flow_source" "$flow_source_note"
     printf '  Flow target: %s%s\n' "$flow_target" "$flow_target_note"
     printf '%s\n' "${C_BOLD:-}  Shuffle${C_RESET:-}"
     printf '  Artist spacing: %s%s%s (1-5, 1 = just not back-to-back)%s\n' "${C_CYAN:-}" "$artist_spacing" "${C_RESET:-}" "$spacing_note"
-    printf '  Split collabs: %s\n' "$split_state"
+    printf '  Shuffle size: %s%s%s songs (0-10000, 0 = all songs)%s\n' "${C_CYAN:-}" "$shuffle_size" "${C_RESET:-}" "$shuffle_size_note"
+    printf '  Split collabs: %s%s\n' "$split_state" "$split_note"
     printf '  "Feat." counts as same artist: %s%s\n' "$featuring_state" "$feat_note"
     printf '%s\n' "${C_BOLD:-}  Rediscover${C_RESET:-}"
     printf '  Size: %s%s%s songs (5-500)%s\n' "${C_CYAN:-}" "$rediscover_size" "${C_RESET:-}" "$red_size_note"
+    printf '  Max: %s%s%s songs (5-1000)%s\n' "${C_CYAN:-}" "$rediscover_max" "${C_RESET:-}" "$red_max_cap_note"
     printf '  Max per artist: %s%s%s (0-10, 0 = no limit)%s\n' "${C_CYAN:-}" "$rediscover_max_per_artist" "${C_RESET:-}" "$red_max_note"
     printf '  Cooldown: %s%s%s days (0-90, 0 = off)%s\n' "${C_CYAN:-}" "$rediscover_cooldown" "${C_RESET:-}" "$red_cool_note"
     printf '  Stale after: %s%s%s days (7-365)%s\n' "${C_CYAN:-}" "$rediscover_stale" "${C_RESET:-}" "$red_stale_note"
     printf '%s\n' "${C_BOLD:-}  Dedupe + probes${C_RESET:-}"
     printf '  Dedupe match: %s%s%s (song = artist + title; id = track ID only)%s\n' "${C_CYAN:-}" "$dedupe_state" "${C_RESET:-}" "$dedupe_note"
     printf '  Probe max age: %s%s%s hours (0-40, 0 = probe every day)%s\n' "${C_CYAN:-}" "$probe_age" "${C_RESET:-}" "$env_note"
+    printf '%s\n' "${C_BOLD:-}  Daily + sync${C_RESET:-}"
+    printf '  Post-daily sync bar: %s%s\n' "$sync_bar_state" "$sync_bar_note"
+    printf '  Daily job self-heal: %s%s\n' "$selfheal_state" "$selfheal_note"
+    printf '  Sync bar timeout: %s%s%s seconds (60-7200)%s\n' "${C_CYAN:-}" "$sync_timeout" "${C_RESET:-}" "$sync_timeout_note"
     printf '  (AI tagging needs sudo fm license once + ai-selftest before Flow uses it.)\n'
     printf '\n%s\n' "${C_BOLD_CYAN:-}  1) Toggle AI tagging${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  2) Set AI blend (0.0-1.0)${C_RESET:-}"
@@ -1629,6 +2900,15 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  14) Set stale after (7-365 days)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  15) Set probe max age (0-40 hours)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  16) Toggle dedupe match (song/id)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  17) Cycle Flow shape (arc/rise/fall/wave)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  18) Set Flow skip recent (0-90 days, 0 = off)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  19) Toggle song overviews for AI tagging${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  20) Set AI batch size (1-50 songs)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  21) Set shuffle size (0-10000, 0 = all songs)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  22) Set Rediscover max (5-1000 songs)${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  23) Toggle post-daily sync bar${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  24) Toggle daily job self-heal${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  25) Set sync bar timeout (60-7200 seconds)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
     printf 'Choice: '
     read -r choice || return 0
@@ -1758,6 +3038,65 @@ menu_options() {
           options_set_dedupe_match song && echo "Dedupe match is now song (same artist + title)."
         fi
         ;;
+      17)
+        if [ -n "${OPTIONS_FLOW_SHAPE_ENV_SET:-}" ]; then
+          echo "Flow shape is set by SETER_FLOW_SHAPE=$SETER_FLOW_SHAPE in the environment; unset it to use the menu setting."
+        else
+          case "$(options_flow_shape)" in
+            arc) next_shape=rise ;;
+            rise) next_shape=fall ;;
+            fall) next_shape=wave ;;
+            *) next_shape=arc ;;
+          esac
+          if options_set_flow_shape "$next_shape"; then
+            echo "Flow shape is now $next_shape."
+          else
+            echo "could not save Flow shape; unchanged."
+          fi
+        fi
+        ;;
+      18)
+        menu_options_set_value 'Flow skip recent in days (0-90, 0 = off): ' 0 90 'Flow skip recent' OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET SETER_FLOW_SKIP_RECENT_DAYS options_validate_number options_set_flow_skip_recent_days days
+        ;;
+      19)
+        if options_overviews_env_set; then
+          echo "Song overviews are set by SETER_AI_OVERVIEWS=$SETER_AI_OVERVIEWS in the environment; unset it to use the menu setting."
+        elif options_overviews_on; then
+          options_set_overviews off && echo "Song overviews for AI tagging are now OFF."
+        else
+          options_set_overviews on && echo "Song overviews for AI tagging are now ON."
+        fi
+        ;;
+      20)
+        menu_options_set_value 'AI batch size (1-50 songs): ' 1 50 'AI batch size' OPTIONS_AI_BATCH_SIZE_ENV_SET SETER_AI_BATCH_SIZE options_validate_number options_set_ai_batch_size songs
+        ;;
+      21)
+        menu_options_set_value 'Shuffle size (0-10000, 0 = all songs): ' 0 10000 'Shuffle size' OPTIONS_SHUFFLE_SIZE_ENV_SET SETER_SHUFFLE_SIZE options_validate_number options_set_shuffle_size songs
+        ;;
+      22)
+        menu_options_set_value 'Rediscover max (5-1000 songs): ' 5 1000 'Rediscover max' OPTIONS_REDISCOVER_MAX_ENV_SET SETER_REDISCOVER_MAX options_validate_number options_set_rediscover_max songs
+        ;;
+      23)
+        if [ -n "${OPTIONS_NO_SYNC_BAR_ENV_SET:-}" ]; then
+          echo "Post-daily sync bar is set by SETER_NO_SYNC_BAR=$SETER_NO_SYNC_BAR in the environment; unset it to use the menu setting."
+        elif options_sync_bar_on; then
+          options_set_sync_bar off && echo "Post-daily sync bar is now OFF."
+        else
+          options_set_sync_bar on && echo "Post-daily sync bar is now ON."
+        fi
+        ;;
+      24)
+        if [ -n "${OPTIONS_NO_DAILY_SELFHEAL_ENV_SET:-}" ]; then
+          echo "Daily job self-heal is set by SETER_NO_DAILY_SELFHEAL=$SETER_NO_DAILY_SELFHEAL in the environment; unset it to use the menu setting."
+        elif options_selfheal_on; then
+          options_set_selfheal off && echo "Daily job self-heal is now OFF."
+        else
+          options_set_selfheal on && echo "Daily job self-heal is now ON."
+        fi
+        ;;
+      25)
+        menu_options_set_value 'Sync bar timeout (60-7200 seconds): ' 60 7200 'Sync bar timeout' OPTIONS_SYNC_TIMEOUT_ENV_SET SETER_SYNC_TIMEOUT_SECONDS options_validate_number options_set_sync_timeout_seconds seconds
+        ;;
       0|q|quit)
         return 0
         ;;
@@ -1789,7 +3128,7 @@ menu_options() {
 if [ "$CMD" = "menu" ]; then
   while true; do
     print_banner
-    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
       "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  2) Rediscover${C_RESET:-}" \
@@ -1799,6 +3138,11 @@ if [ "$CMD" = "menu" ]; then
       "${C_BOLD_CYAN:-}  6) Flow preview${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  7) Audit${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  8) Options${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  9) Fetch song overviews (for AI tagging)${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  10) Options in browser${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  11) Check iCloud sync status${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  12) Fetch measured features (ReccoBeats / Previews / Deezer)${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  13) Song data quality report${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
     printf 'Choice: '
     read -r choice || exit 0
@@ -1863,6 +3207,44 @@ if [ "$CMD" = "menu" ]; then
         ;;
       8)
         menu_options
+        ;;
+      9)
+        bash "$ROOT/run.sh" fetch-overviews || notify "SeTeR Shuffle: fetch overviews failed"
+        ;;
+      10)
+        bash "$ROOT/run.sh" options-page || notify "SeTeR Shuffle: options page failed"
+        ;;
+      11)
+        bash "$ROOT/run.sh" sync-status || notify "SeTeR Shuffle: sync status check failed"
+        ;;
+      12)
+        printf '\n%s\n  1) ReccoBeats + Apple previews (default)\n  2) ReccoBeats only (fast, via Spotify cache)\n  3) Apple previews only (~20/min)\n  4) Deezer panel only (bpm/gain, no energy vote)\n  0) Back\nChoice: ' "${C_BOLD:-}Fetch measured features (read-only for Music)${C_RESET:-}"
+        read -r fchoice || exit 0
+        case "$fchoice" in
+          1|2|3|4)
+            printf 'Limit per source (blank for all): '
+            read -r flim || exit 0
+            case "$fchoice" in
+              1)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features "$flim" || notify "SeTeR Shuffle: fetch features failed"; else bash "$ROOT/run.sh" fetch-features || notify "SeTeR Shuffle: fetch features failed"; fi
+                ;;
+              2)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features --source reccobeats --limit "$flim" || notify "SeTeR Shuffle: ReccoBeats fetch failed"; else bash "$ROOT/run.sh" fetch-features --source reccobeats || notify "SeTeR Shuffle: ReccoBeats fetch failed"; fi
+                ;;
+              3)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features --source preview --limit "$flim" || notify "SeTeR Shuffle: preview fetch failed"; else bash "$ROOT/run.sh" fetch-features --source preview || notify "SeTeR Shuffle: preview fetch failed"; fi
+                ;;
+              4)
+                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features deezer "$flim" || notify "SeTeR Shuffle: Deezer fetch failed"; else bash "$ROOT/run.sh" fetch-features deezer || notify "SeTeR Shuffle: Deezer fetch failed"; fi
+                ;;
+            esac
+            ;;
+          0|q|quit) ;;
+          *) echo "unknown choice: $fchoice" ;;
+        esac
+        ;;
+      13)
+        bash "$ROOT/run.sh" data-quality || notify "SeTeR Shuffle: data quality report failed"
         ;;
       0|q|quit)
         exit 0
@@ -2072,15 +3454,18 @@ fi
 # Shuffle size (v2.6 library-shuffle size choice, wired into
 # run.sh): ./run.sh shuffle [playlist] [size], or
 # ./run.sh shuffle [size] for a whole-library shuffle into
-# "SeTeR Shuffle", or SETER_SHUFFLE_SIZE. Size is one of
-# 100/250/500/1000/all; "all" and blank both mean the whole
-# library/playlist, which is also the daily default. An invalid
-# size refuses before any dump, so a typo cannot shuffle the
-# wrong slice. The CLI --size caps the shuffled output (first N
-# of the Fisher-Yates order, then artist-spaced), matching v2.6.
+# "SeTeR Shuffle", or SETER_SHUFFLE_SIZE. shuffle-preview takes
+# the same [playlist] [size] arguments and parses them here too,
+# so a preview shows the same slice a shuffle would build.
+# Size is one of 100/250/500/1000/all; "all" and blank both mean
+# the whole library/playlist, which is also the daily default.
+# An invalid size refuses before any dump, so a typo cannot
+# shuffle the wrong slice. The CLI --size caps the shuffled
+# output (first N of the Fisher-Yates order, then artist-spaced),
+# matching v2.6.
 SHUFFLE_PLAYLIST=""
 SHUFFLE_SIZE="${SETER_SHUFFLE_SIZE:-}"
-if [ "$CMD" = "shuffle" ]; then
+if [ "$CMD" = "shuffle" ] || [ "$CMD" = "shuffle-preview" ]; then
   if [ -n "${2:-}" ]; then
     case "$2" in
       100|250|500|1000|all) SHUFFLE_SIZE="$2" ;;
@@ -2090,7 +3475,7 @@ if [ "$CMD" = "shuffle" ]; then
   if [ -n "${3:-}" ]; then
     case "$3" in
       100|250|500|1000|all) SHUFFLE_SIZE="$3" ;;
-      *) echo "usage: $0 shuffle [playlist] [size: 100|250|500|1000|all]" >&2; exit 2 ;;
+      *) echo "usage: $0 $CMD [playlist] [size: 100|250|500|1000|all]" >&2; exit 2 ;;
     esac
   fi
   case "$SHUFFLE_SIZE" in
@@ -2100,8 +3485,12 @@ if [ "$CMD" = "shuffle" ]; then
   # Size applies ONLY to a whole-library shuffle into "SeTeR
   # Shuffle" (a generated playlist). An in-place shuffle must
   # reorder the whole playlist, never drop songs from it, so a
-  # sized in-place shuffle refuses here, before any dump.
-  if [ -n "$SHUFFLE_PLAYLIST" ] && [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
+  # sized in-place shuffle refuses here, before any dump. A
+  # sized in-place PREVIEW does not refuse: it prints only the
+  # first N of the shuffled order and drops nothing, so
+  # ./run.sh shuffle-preview <playlist> 100 is a 100-song sample
+  # of that playlist's shuffle.
+  if [ "$CMD" = "shuffle" ] && [ -n "$SHUFFLE_PLAYLIST" ] && [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
     echo "shuffle size applies only to a whole-library shuffle (./run.sh shuffle [size]); an in-place playlist shuffle always reorders the whole playlist" >&2
     exit 2
   fi
@@ -2138,7 +3527,7 @@ if [ "$CMD" = "dedupe" ]; then
   SOURCE_PLAYLIST="$2"
   TARGET_PLAYLIST="$2"
   step "dump playlist $SOURCE_PLAYLIST" osascript "$BRIDGE/dump-library.applescript" "$DUMP" "$SOURCE_PLAYLIST" || exit 1
-elif [ "$CMD" = "shuffle" ] && [ -n "$SHUFFLE_PLAYLIST" ]; then
+elif { [ "$CMD" = "shuffle" ] || [ "$CMD" = "shuffle-preview" ]; } && [ -n "$SHUFFLE_PLAYLIST" ]; then
   SOURCE_PLAYLIST="$SHUFFLE_PLAYLIST"
   TARGET_PLAYLIST="$SHUFFLE_PLAYLIST"
   step "dump playlist $SOURCE_PLAYLIST" osascript "$BRIDGE/dump-library.applescript" "$DUMP" "$SOURCE_PLAYLIST" || exit 1
@@ -2500,6 +3889,50 @@ case "$CMD" in
     step "audit" "$PY" -m seter_shuffle.cli audit --library "$DUMP" || exit 1
     log "audit done; nothing was applied"
     ;;
+  data-quality)
+    log "data-quality (no Music changes)"
+    step "data-quality" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" || exit 1
+    log "data-quality done; nothing was applied"
+    ;;
+  fetch-features)
+    # Read-only for Music (writes only song-features.json in the
+    # AI state dir), so it takes no lock and needs no mapping.
+    # $2 is an optional fetch cap, same rule as fetch-overviews, or
+    # the word deezer for the explicit panel-only Deezer backfill
+    # with $3 as its cap. Deezer never runs as part of the default.
+    log "fetch-features (no Music changes)"
+    if [ "${2:-}" = "deezer" ]; then
+      if [ "${3:-}" != "" ] && [ "${3#-}" != "$3" ]; then
+        shift 2
+        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer "$@" || exit 1
+      elif [ -n "${3:-}" ]; then
+        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer --limit "$3" || exit 1
+      else
+        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer || exit 1
+      fi
+    elif [ "${2:-}" != "" ] && [ "${2#-}" != "$2" ]; then
+      shift
+      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" "$@" || exit 1
+    elif [ -n "${2:-}" ]; then
+      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --limit "$2" || exit 1
+    else
+      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" || exit 1
+    fi
+    log "fetch-features done; nothing was applied"
+    ;;
+  fetch-overviews)
+    # Read-only for Music (writes only song-overviews/*.txt in the
+    # AI state dir), so it takes no lock and needs no mapping.
+    # $2 is an optional fetch cap; a non-number is refused by
+    # the Python CLI (argparse), which exits 2 with usage.
+    log "fetch-overviews (no Music changes)"
+    if [ -n "${2:-}" ]; then
+      step "fetch song overviews" "$PY" -m seter_shuffle.cli fetch-overviews --library "$DUMP" --limit "$2" || exit 1
+    else
+      step "fetch song overviews" "$PY" -m seter_shuffle.cli fetch-overviews --library "$DUMP" || exit 1
+    fi
+    log "fetch-overviews done; nothing was applied"
+    ;;
   flowPreview)
     log "flowPreview (no Music changes)"
     step "flowPreview" "$PY" -m seter_shuffle.cli flowPreview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --playlist "$(options_flow_target)" || exit 1
@@ -2542,6 +3975,27 @@ case "$CMD" in
     fi
     apply_order "$TARGET_PLAYLIST" "shuffle"
     log "shuffle done"
+    ;;
+  shuffle-preview)
+    # Preview only (exp-2026-11-28.1): same compute as shuffle, no
+    # mapping probe (the pre-dump gate has no shuffle-preview case),
+    # no apply, no lock (read-only list above). The order files are
+    # written to the temp $WORK dir like the other previews and
+    # deleted with it on exit. A sized in-place preview is allowed
+    # here (it only prints the first N), unlike a sized in-place
+    # shuffle, which the size block above refuses.
+    if [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
+      if [ -n "${SOURCE_PLAYLIST:-}" ]; then
+        step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates --size "$SHUFFLE_SIZE" || exit 1
+      else
+        step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --size "$SHUFFLE_SIZE" || exit 1
+      fi
+    elif [ -n "${SOURCE_PLAYLIST:-}" ]; then
+      step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates || exit 1
+    else
+      step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
+    fi
+    log "shuffle-preview done; nothing was applied"
     ;;
   rediscover-preview)
     log "rediscover-preview (no Music changes)"

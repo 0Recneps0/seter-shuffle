@@ -7,6 +7,1670 @@ exp-2026-11-21.1 at Spencer's request ("push it to full release
 auto-installed, and never merged into main as stable. The v2.6
 AppleScript build is untouched by this tree.
 
+## 2026-12-22 — EXPERIMENTAL exp-2026-12-22.3: Flow speedup, genre fix, Deezer panel source (not a stable release)
+
+Experimental only, prerelease, never auto-installed, never merged
+into main as stable. Base is exp-2026-12-22.2. Spencer approved
+publishing Dec 22 evening after review. Claude
+supplied a two-commit patch (faster Flow, compound-genre fix,
+faster library dump, plus a Deezer measured-tempo/loudness
+energy blend). It was reviewed before integration; parts were
+adopted, one part was adapted, and one part was rejected:
+
+Adopted from Claude's patch:
+- Flow ordering speedup in flow.py (stranded check by bisect +
+  per-energy memo, polish current-cost cache, early-exit
+  _flow_order_cost limit, micro-optimizations). Review found
+  identical output on 430 randomized cases at 2.5-2.9x; this
+  integration adds a genre/ordering regression pin
+  (tests/test_deezer_panel.py) because the patch added none.
+- Compound-genre overrides in genre_group only: Alternative
+  Rap/Hip/R&B -> group 2, Alternative Folk/Country -> group 5,
+  Dancehall -> group 10 (previously rock/rock/pop-dance by
+  substring accident). The BPM-present legacy energy path is
+  untouched and pinned invariant in tests; only the missing-BPM
+  fallback and genre grouping move.
+- bridge/dump-library.applescript reads its per-song lists
+  through script properties ("item i of my x") to cut CPU on big
+  libraries. Helper semantics are byte-identical, but this is
+  UNTESTED ON A MAC: syntax and speed are unproven until a Mac
+  run diffs its dump against the old script's and times both.
+- The stale installer test fix (expects 3.5) was already in this
+  tree; no-op. The patch zip's stale __version__ 3.0.11 and
+  missing exec bits / SeTeR-Shuffle-Install.command were not
+  copied over; this tree's files win.
+
+Rejected from Claude's patch:
+- measured.py, measured.json, the `measure` CLI, the
+  measured_blend Flow wiring and its settings knob. The gain
+  sign in that blend is inverted: in the live sample Deezer
+  gain correlates r=+0.83 with ReccoBeats loudness (more
+  negative = quieter, same direction as loudness), while the
+  patch's measured energy correlated r=-0.41 with ReccoBeats
+  energy (White Ferrari read 81.6 against ReccoBeats 10). No
+  energy vote comes from Deezer.
+
+Adapted instead, inside the existing song_features.py:
+- Deezer as a panel-only source in song-features.json:
+  `fetch-features --source deezer` (CLI) or
+  `./run.sh fetch-features deezer [limit]`, explicit only and
+  never part of --source both. --limit caps attempted songs,
+  favorites/most-played first. Strict matching (normalized
+  title with feat-parenthetical stripped and version markers
+  required to match, artist exact or prefix-plus-joiner,
+  duration within 3s), hardened from the patch: all strict
+  candidates are collected, an album match is preferred when
+  the library album is known, candidates with materially
+  different bpm/gain are refused as ambiguous, duration-
+  unknown matches are flagged at lower confidence, Deezer ids
+  are validated int-like before URL use, and non-string fields
+  are a miss/failure, never a crash. Requests use the capped
+  default_http_get (5MB/25s), pace at least 0.2s apart, retry
+  quota/busy with backoff, stop after 3 failures in a row, and
+  a LookupFailed is never cached as a miss. Real misses are
+  recorded with a retry date (90 days); bpm and gain both null
+  is a miss, not a hit.
+- Stored raw {bpm, gain, deezer_id, isrc, album, duration}
+  with provenance {matched title/artist/album, query,
+  duration_verified} and confidence 0.7 duration-verified /
+  0.45 unverified. Zero fusion weight: fused energy,
+  confidence and disagreement are unchanged by Deezer
+  presence, a Deezer-only song fuses to no measured energy
+  (no division by zero, no invented number), and a stored
+  deezer "energy" in the cache is discarded on load.
+- Panel: tempo precedence ReccoBeats > Deezer bpm > preview
+  estimate; tempo disagreement over 3% is flagged (clean
+  2:1/1:2 labeled octave); gain shows as deezer_gain_db,
+  integrated loudness in the sign-corrected direction (more
+  negative = quieter, not negated), with divergence from
+  ReccoBeats loudness over 4 dB flagged. data-quality counts
+  Deezer coverage separately and averages fused confidence
+  over energy-covered songs only. The prompt panel line is
+  self-describing, so PROMPT_VERSION stays 4; the feature
+  hash retags only songs whose panel changed.
+- Deezer's unauthenticated API is expected to end in January
+  2027. This fetch is a one-time backfill; cached data keeps
+  working after the API ends. A bulk run needs Spencer's
+  approval and should be chunked with --limit (for example
+  `./run.sh fetch-features deezer 50`); no bulk fetch has run.
+
+Tests: 1102 pass (1069 baseline + 33 new in
+tests/test_deezer_panel.py: genre overrides + BPM-energy
+invariance, Flow ordering pin, Deezer matching/ambiguity/
+crash-safety, fusion-no-vote, panel flags, CLI/run.sh wiring). Untested on a Mac: the
+dump-library script-properties change (dump diff + timing
+needed), the Deezer fetch on the Mac (run.sh wiring and live
+Deezer answers), and everything already listed under
+exp-2026-12-22.2 (afconvert decode path, real local-file
+decode, fetch-features run.sh wiring, fm prompt with the
+measured section).
+
+## 2026-12-22 — EXPERIMENTAL exp-2026-12-22.2: measured song features (not a stable release)
+
+Experimental only, prerelease, never auto-installed, never merged
+into main as stable. Base is exp-2026-12-22.1. Spencer reviewed
+the direction Dec 22 and said publish today when ready; an
+independent review pass fixed: preview --limit now caps attempted
+songs not just successes, the unique-title Spotify fallback now
+requires an artist-token overlap (a unique title by a different
+artist is a different song), ambiguous Spotify cache entries are
+refused, unknown key (-1) is not printed, a corrupt feature-cache
+entry cannot crash put_source, HTTP reads are size-capped, and
+fetch-features no longer writes an empty cache claiming saved.
+Spencer delegated the data-source pick 2026-12-22 ("pick the best
+two, or use all three and average it"); chosen: ReccoBeats lookup
+through existing Spotify matches + local Apple-preview analysis,
+full Mac files replace preview at higher weight, confidence-
+weighted fusion, never a naive average.
+
+What changed:
+- New `seter_shuffle/song_features.py`: per-source measured
+  features with raw values, provenance, fetched date, confidence;
+  normalized 0..100 energy; confidence-weighted fusion with
+  >25-point disagreement flagging and confidence cut; local_file
+  replaces apple_preview in fusion; guess sources refused and a
+  low-confidence re-fetch cannot overwrite a measurement without
+  force. On-disk cache `song-features.json` (atomic save,
+  quarantine on corruption, same pattern as ai-tags.json).
+- ReccoBeats fetcher: batch GET /v1/audio-features?ids= (40/call,
+  key-free) keyed by Spotify IDs from the mirror track-cache.json
+  (exact normalized title+artist, else unique-title with
+  artist-token overlap, ambiguous refused). Live sample first, no bulk fetch: 27/30 sampled songs
+  returned, 3 absent as empty content; calm mean energy 43,
+  intense 64, EVIL J0RDAN 36 is the kind of outlier source two
+  exists to catch.
+- Apple preview fetcher + analyzer: iTunes Search strict match
+  (title, artist token, duration within 3s, preview required),
+  about 20 calls/min pacing, decode via ffmpeg else afconvert,
+  stdlib DSP (RMS loudness, crest, dynamic range, zero-crossing
+  brightness, onset density, tempo by onset autocorrelation
+  folded to 70..180 for octave ambiguity). Live sample: 7/9
+  strict matches, RMS White Ferrari -20.0 dBFS to SIRENS -8.0.
+  No Essentia/librosa/arousal-valence model in core, none faked.
+- New explicit `fetch-features` command (CLI + run.sh, read-only
+  for Music, no lock): --limit, --source, --spotify-cache,
+  --refresh. No network during a normal Flow run.
+- AI tagger: PROMPT_VERSION 4, measured feature panel line in the
+  prompt with instructions anchoring energy to it, feature hash
+  in the tag signature so songs retag when features land.
+- `data-quality` now reports measured-feature coverage by source,
+  mean fused confidence, and disagreement examples when a feature
+  cache exists; says so plainly when none does.
+- Energy profile (Spencer 2026-12-22 22:03 PT: EVIL J0RDAN "starts
+  out slow for a min 30 then is high energy"; ReccoBeats scalar 36,
+  preview could not strict-match). Local analysis splits decoded
+  audio into 10s windows, segment energy from the same
+  loudness/onset/brightness calibration, stored raw with timestamps.
+  Full file only: intro (first 30s), outro (last 30s), mean, peak,
+  time-to-peak (peak segment start), slow_start (duration >=60s,
+  intro <=45, peak >=65, gap >=25, peak at >=45s) and late_peak
+  (peak >=65 at >=60s and >=1/3 through) flags. Full-file scalar is
+  65% mean + 35% peak, documented and tested, so a slow intro
+  cannot drag a late-peak song to an unflagged low scalar. Preview
+  gets a labeled snippet profile only (mean/peak inside the clip,
+  position unknown, flags not assessed, intro keys stripped even
+  from a lying cache); ReccoBeats stays scalar-only. Prompt panel
+  and data-quality carry intro/peak/flags and slow-start examples.
+  Synthetic EVIL J0RDAN shape (quiet 90s, loud 90s): intro 18,
+  mean 57, peak 97 at 1:30, outro 97, scalar 71, both flags set;
+  fused with ReccoBeats 36 it reads 54 with SOURCES DISAGREE plus
+  slow-start/late-peak, not a silent 36.
+- Tests: 1069 pass (1035 baseline + 34 new in
+  tests/test_song_features.py, including 7 energy-profile tests
+  and 3 independent-review fix tests;
+  prompt-version pin updated to 4, run.sh command-list pins updated
+  for fetch-features).
+- Known limits / untested on Mac: afconvert decode path, real
+  local-file decode of Spencer's library (which Apple Music
+  downloads decode at all, so full profiles exist only where a
+  file does), fetch-features run.sh wiring, fm prompt with measured section,
+  preview snippet bias (usually a loud section; low confidence and
+  lower fusion weight by design), preview tempo octave errors
+  (fallback only behind ReccoBeats tempo), ReccoBeats values are
+  third-party estimates, Spotify match cache must reach the Mac
+  (default <ai dir>/spotify-track-cache.json or --spotify-cache)
+  before the ReccoBeats leg can run there.
+
+## 2026-12-22 — EXPERIMENTAL: better song data + honest sync wording (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-21.1 (Rediscover pick reasons). Spencer's
+2026-12-22 direction: focus on better per-song data, current
+data is weak, plus ship the sync-status fix and honest wording.
+
+What changed:
+- New `seter_shuffle/song_data.py`: subgenre prior from the raw
+  genre string (ordered map, nudges are deltas from the genre
+  group nudge so ambient/worship/reggaeton are not
+  double-counted; trap/drill/phonk previously matched no group),
+  version markers from parentheticals and " - " suffixes only
+  (acoustic -12, live +4, remix +8, sped up +10, slowed -10,
+  interlude/skit -8, demo -4; explicit/clean recorded, nudge 0;
+  remastered deliberately nothing; bare title words like "Live
+  Your Life" are not markers), capped total nudge -15..+15.
+- Flow's missing-BPM fallback adds the nudge; BPM-present path
+  untouched (measured tempo outranks text prior, legacy formula
+  byte-for-byte). No subgenre/marker = score exactly as before.
+  Before/after: studio cut 57 -> acoustic 45; trap live 57 -> 66.
+- New `data-quality` command (CLI + `./run.sh data-quality`,
+  changes nothing): mean/banded per-song data confidence
+  (coverage: BPM 35, known genre 20, subgenre 10, year 10,
+  album 10, duration 15; missing pieces named; not an accuracy
+  claim), subgenre/marker/explicit-clean coverage, nudged count,
+  largest before/after examples. This is the worklist for the
+  next data source (local audio analysis / overviews).
+- Sync honesty (Dec 22 incident: upload queue empty, phone
+  still showed old order): `bridge/sync-status.applescript`
+  ships the string-compare form verified on Spencer's Mac Dec 22
+  (reserved `st` variable, undefined enum names fixed; header
+  updated from unverified to verified with the order-propagation
+  limit stated). `sync_progress.py`, run.sh log/notify, and docs
+  say "upload queue empty" + check playlist top on phone, never
+  "library fully synced / safe to use your phone" from upload
+  counts alone. Exit codes unchanged (0 = queue empty).
+- Tests: 1035 pass (1023 baseline + 12 new in
+  tests/test_song_data.py: marker parsing incl. bare-title and
+  remaster negatives, cap, subgenre, BPM-path invariance,
+  confidence, report + CLI; sync tests updated to assert the
+  honest wording and forbid the old claim; run.sh command-list
+  pins updated for data-quality).
+- Known limits: subgenre/marker priors are text priors, not
+  measurements; confidence is coverage, not accuracy; markers
+  in odd placements (mid-title, feat. segments) are missed on
+  purpose rather than guessed. No new network source or API key
+  in this build; local audio analysis is the next step and needs
+  Mac-side file access design. Bridge change is the Dec 22
+  Mac-verified sync-status form; data-quality run.sh wiring is
+  untested on a Mac. Mac spot check: `./run.sh data-quality`
+  and `./run.sh sync-status`.
+
+## 2026-12-21 — EXPERIMENTAL: Rediscover picks explain themselves (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-20.1 (Flow genre streak + share cost).
+
+What changed, nothing else:
+- A Rediscover preview printed each pick as bare
+  "artist - title", so a surprising pick could not be checked
+  against the scoring: never played, favorited, forgotten for
+  years, or dragged down by skips and picked anyway all looked
+  the same. Each printed pick now carries its reason
+  (`rediscover_reason` in seter_shuffle/rediscover.py), in
+  `rediscover-preview` and in the plain `rediscover` command's
+  log alike, the same way the pick summary already printed for
+  both: the forgotten gap from the same base date the weight
+  multiplier used, plays with the 10-play cap named when it
+  binds, favorited, only the rating tiers that move the weight
+  (80+ up, 1..40 down; a middle rating changes nothing and gets
+  no clause), and skips. The forgotten cap (5x stale_days) is
+  named when it binds, so "added 900d ago" does not read as nine
+  hundred days of extra weight.
+- Honesty detail: a played song whose dump has no play date
+  gets its forgotten multiplier from the date added
+  (`_base_date`), so its reason says "no play date, added Nd
+  ago" instead of dressing the add date up as a last-play gap.
+  A never-played song dates from when it was added, and a song
+  with no usable date says so.
+- Bug fix paired with it, same preview lines: a blank artist or
+  title printed as "1.  - ", a pick nobody could identify in
+  the log. It now falls back to "unknown artist" and
+  "(untitled, id ...)" with the persistent ID, the one handle a
+  blank-tagged song still has. A negative preview count also
+  sliced from the end and claimed more songs remained than
+  exist; it now clamps to showing none.
+- Print-only: no pick, order, cap, spacing, history, or file
+  changes; `--quiet` still prints nothing. No new setting.
+- Tests: 1023 pass (1012 + 11 new in
+  tests/test_rediscover_reason.py: each clause, both caps
+  including the forgotten cap following the stale_days setting,
+  the no-play-date wording, the blank-tag fallback, the
+  negative-count clamp, and a CLI rediscover-preview run
+  printing a reason per pick). No older pinned output changed.
+  Mutation check: dropping the annotations in cli.py fails the
+  CLI test.
+- Known limits: only the first `preview_show` picks print, so
+  only those carry a visible reason; the full-list summary line
+  still covers the rest in aggregate. The reason names the
+  weight's factors, not the draw: picks are weighted random, so
+  a lower-weight song can still land ahead of a higher one, and
+  the reason does not claim otherwise. No bridge or run.sh
+  change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh rediscover-preview` and read
+  the reason after each pick.
+
+## 2026-12-20 — EXPERIMENTAL: Flow charges genre streaks and share so it cannot lock into one genre (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-19.1 (shuffle/Rediscover runtime lines).
+
+What changed, nothing else:
+- The genre term charged 0 for staying in the previous pick's
+  genre group and 3 (related) / 8 (unrelated) for switching, so
+  once the Flow walk landed in a group it never left while that
+  group had arc-fitting songs. Measured here before the change
+  (400-song pools, energies alike, 50 picked, 30 seeds): half
+  hip-hop / half rock came back 50 of 50 one genre every seed,
+  related groups 96% one genre, and a four-genre pool averaged
+  a 30-song single-genre run. Genre continuity is a vibe term,
+  not a lock-in.
+- The walk now charges escalating extra for extending a
+  same-group run past four in a row (`_genre_streak_cost` in
+  seter_shuffle/flow.py: +6 for the fifth, +12 for the sixth,
+  capped at a run of 12), plus a share cost
+  (`_genre_share_cost`: 3 per pick a group is ahead of its
+  share of the known-genre pool), so breaking a streak in a
+  lopsided library does not hand half the set to a minority
+  genre. Group 7 (anything else, blank genre tags included)
+  never counts on either side, because two untagged or
+  obscure-genre songs are not known to share a genre. No new
+  setting. Soft, not a cap: a run that fits the arc clearly
+  better than every switch still extends, and a one-genre pool
+  ranks exactly as before (every candidate pays alike; the
+  share excess of the only group is always 0).
+- The polish pass charges the same streak term per position,
+  so reordering cannot trade the walk's genre blocks back into
+  one long run to save genre transitions, and its span rescore
+  now reaches `_GENRE_STREAK_MAX_RUN + 1` past the moved span:
+  without that reach, merging two genre blocks by moving the
+  song between them looked free, because the extra streak
+  charges landed after the rescored span (measured: 90/10 pool
+  runs of 20+ and arc RMS 3.45 before the reach fix, runs
+  around 7 and RMS 1.05 after). The share cost stays walk-only,
+  like the repeat cost, because polish cannot change genre
+  counts.
+- Bug fix paired with it: the polish now also runs the
+  swap+reverse path (no relocations) and keeps the lower full
+  cost, re-polishing that winner with every move kind. Greedy
+  paths are not interchangeable, and the streak term exposed
+  pools where relocating early landed in a worse local optimum
+  than swap+reverse alone (about 1 cost on a 566 pool, caught
+  by the relocate polish tests), breaking the never-worse
+  guarantee those tests assert. Both paths only accept strict
+  improvements, so the kept result costs no more than either.
+- The variety line now ends with the longest known-genre run
+  (`flow_variety_summary`), left out when no pick has a known
+  genre group, so `flowPreview` shows the block size directly.
+- Measured here after the change (same synthetic pools, 30
+  seeds): balanced two-genre 50/50 with runs of 5 and arc RMS
+  0.65; four genres all present, max share 28%, runs of 5, RMS
+  0.92; 90/10 pool 84% majority, runs around 7, RMS 1.05,
+  against 58% majority for a streak cap alone and 100% with no
+  cap. Synthetic pools, not his library.
+- Tests: 1012 pass (1004 + 8 new in
+  tests/test_flow_genre_streak.py: the streak ladder and cap,
+  the share ladder, balanced/lopsided/four-genre pools over
+  seeds, one-genre and unknown pools ranking identically, the
+  variety clause present and omitted, and a CLI flowPreview
+  run printing it). No older pinned orders changed; the two
+  relocate-polish cost comparisons that first failed are the
+  keep-the-better-path fix above, not test edits. Mutation
+  checks: streak and share steps at 0 bring back 50 of 50 one
+  genre; share step at 0 alone drops the 90/10 majority to
+  about 30 of 50.
+- Known limits: genre groups are coarse (hip-hop/R&B one
+  group, pop/dance/electronic one group), so blocks are group
+  blocks, not exact-genre blocks, and group 7 songs can still
+  run long because their genre is unknown. In a lopsided
+  library the majority genre still gives up roughly a sixth
+  of the set to minority genres; that is the streak cap
+  working, and the preview's longest-genre-run clause shows
+  it. Polish runs two paths, roughly doubling polish time; the
+  default 50-song set still polishes in well under a second
+  here, a 200-song set took about 3s. No bridge or run.sh
+  change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh flowPreview` and read the
+  longest genre run in the variety line.
+
+## 2026-12-19 — EXPERIMENTAL: shuffle and Rediscover previews print a runtime line (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-18.1 (Flow repeat cost).
+
+What changed, nothing else:
+- Flow previews have printed "Flow runtime: about Xh YYm of
+  music" since 2026-12-11, but shuffle and Rediscover previews
+  only said how many songs they picked, so a sized shuffle
+  (`--size 20`) or a Rediscover list hid how long it plays.
+  Both now print the same line under their own label after
+  their summary line. The estimate lives in one shared helper
+  (`runtime_summary` in the new seter_shuffle/runtime.py) that
+  `flow_runtime_summary` now delegates to, so the three
+  commands cannot drift: a song with no usable duration counts
+  at the median of the known ones, the line says how many
+  durations were actually known, and below 80% coverage (the
+  same gate Flow's time-aware arc trusts durations at) no line
+  prints rather than guessing from a minority of the set.
+  Flow's line is byte-identical to before.
+- Bug fix paired with it: `shuffle_summary` and
+  `rediscover_summary` ignored `split_collabs` while the
+  spacing and caps they describe honored it. With split-collabs
+  on, the shuffle summary reported same-artist clashes the
+  spacing pass had already separated and counted one artist
+  once per collab string in the distinct/max counts, and
+  Rediscover's max-per-artist could read lower than the cap
+  the picks were held to. Both summaries now take
+  `split_collabs` and the CLI passes the setting through, the
+  same way `flow_variety_summary` already did.
+- Print-only: no order, pick, cap, spacing, or file changes;
+  `--quiet` still prints nothing. No new setting.
+- Tests: 1004 pass (994 + 10 new in
+  tests/test_preview_runtime.py: the three labels sharing one
+  estimate including Flow's exact old line, hour and second
+  spans, median estimate with the known count, the 80%
+  coverage gate at and below the line, unusable durations
+  (NaN, infinity, zero, negative, boolean), both split-collabs
+  summaries against their off behaviour, and CLI shuffle /
+  rediscover preview runs printing the line after the summary
+  plus no line when the dump carries no durations). No older
+  pinned output changed (the fixture dump has no durations).
+  Mutation check: coverage gate 0 fails 7 of the 10 new tests.
+- Known limits: the runtime is an estimate whenever any
+  duration is missing, and it says so via the known count;
+  a list under 80% duration coverage gets no line at all.
+  No bridge or run.sh change, so no new untested-on-Mac bridge
+  code. Mac spot check if he wants it:
+  `./run.sh shuffle-preview` (or `rediscover-preview`) and read
+  the runtime line under the summary.
+
+## 2026-12-18 — EXPERIMENTAL: Flow charges repeats so one artist cannot fill the set (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-17.1 (Rediscover album cap).
+
+What changed, nothing else:
+- Artist and album spacing in the Flow walk only keep repeats
+  apart; neither stops one artist (or one soundtrack album,
+  through different artists) from filling the set a few slots
+  apart. Measured here before the change: a dominant artist with
+  100 arc-fitting songs in a 400 pool took 17 of 50 picks on
+  every seed, exactly the spacing limit, with 300 other artists
+  available. The walk now charges escalating extra for a fourth
+  and later pick by the same artist, and the same for a fourth
+  and later pick from the same album (`_repeat_cost` in
+  seter_shuffle/flow.py: +5, +10, +15, ...; three free picks
+  matches the Rediscover per-artist cap's default, so there is no
+  new setting; blank artist/album keys never count, and the two
+  costs stack for a same-artist same-album repeat).
+- Soft cost, not a cap: it sits far below spacing (1000) and the
+  stranded rule (500), a repeat that fits the arc clearly better
+  than every fresh alternative still lands, and a one-artist or
+  one-album pool ranks as before because every candidate pays
+  alike. The polish pass only reorders the picked set, so the
+  repeat counts are walk-only and polish rules are unchanged.
+- `flow` and `flowPreview` print a variety line under the chart
+  (`flow_variety_summary`): distinct artists, max by one artist,
+  max from one album, counted with the same keys the walk uses
+  (featuring and split-collabs settings included). Clauses with
+  nothing to count are left out.
+- Measured here on synthetic pools (50 picked, 30 seeds): the
+  dominant artist fell from 17.0 picks to 3.0, distinct artists
+  rose 34.0 to 48.0, arc RMS 0.57 to 0.59; the soundtrack-album
+  version (distinct artists, one album) fell 17.0 to 3.0 the
+  same way. Synthetic pools, not his library.
+- Tests: 994 pass (987 + 7 new in tests/test_flow_repeat_cost.py:
+  the cost ladder, dominant artist and soundtrack album held to
+  3 over 10 seeds each with the set still filling, one-artist
+  pool still filling, blank keys never counting, variety line
+  exact text including split collabs, and a CLI flowPreview run
+  printing the line). Three older pinned-output tests updated
+  for the new variety line; no pinned order changed. Mutation
+  check: repeat step 0 fails 3 of the 7 new tests.
+- Known limits: in a dense pool the soft cost acts like a cap at
+  three per artist/album, because a fresh alternative is almost
+  always within 5 energy; a beloved artist gets three Flow songs
+  unless his songs fit the arc clearly better than the rest.
+  Same-artist same-album repeats pay both costs, so one album by
+  one artist is held tighter than either alone. No bridge or
+  run.sh change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh flowPreview` and read the
+  variety line under the chart.
+
+## 2026-12-17 — EXPERIMENTAL: Rediscover caps songs per album too (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-16.1 (Flow polish reverse moves).
+
+What changed, nothing else:
+- Rediscover capped songs per artist
+  (`rediscover_max_per_artist`, default 3), but one soundtrack
+  or compilation could still flood the picks: its tracks all
+  name different artists, so every one passed the cap. Picks
+  are now also capped per album at the same number
+  (`_sample_picks` in seter_shuffle/rediscover.py), so there
+  is no new setting to learn: 0 still means no limit, for
+  artists and albums alike. Album names match through the
+  existing `album_key` normalisation (case and extra spacing
+  ignored), and blank album tags never count against each
+  other, matching album spacing elsewhere.
+- The staged relaxation is unchanged in shape: both rules,
+  then cooldown only (caps relaxed), then caps only, then
+  neither, then the weight-ordered fill. A pool too small to
+  fill under the caps therefore breaks a cap before it
+  repeats a song picked inside the cooldown window, exactly
+  as the artist cap already behaved.
+- The Rediscover summary line now ends with the max per album
+  next to the max per artist (`rediscover_summary`), left out
+  when no pick names an album, so `rediscover-preview` shows
+  whether one album dominates the list.
+- Measured here on a synthetic pool (20 heavy soundtrack
+  songs, favorited and 5-star, in a 100-song pool, 30 picks,
+  cap 3, 30 seeds): soundtrack picks fell from 16.8 on
+  average (max 20, two thirds of the playlist) to exactly 3
+  every run. Synthetic pool, not his library.
+- Tests: 987 pass (981 + 6 new in
+  tests/test_rediscover_album_cap.py: a 10-track soundtrack
+  held to the cap over 30 seeds with the playlist still
+  filling, case/spacing variants of one album counting as
+  one, caps relaxing before a cooldown repeat, cap 0 meaning
+  no album limit, and the summary clause present and omitted
+  for blank albums). No older pinned orders changed.
+  Mutation check: disabling the album cap fails 2 of the 6
+  new tests.
+- Known limits: the album cap is tied to the artist cap's
+  number, so the two cannot be tuned separately; a beloved
+  album he wants more of means raising both. Same-album songs
+  by one artist were already capped by the artist rule, so
+  this only changes multi-artist albums. No bridge or run.sh
+  change, so no new untested-on-Mac bridge code. Mac spot
+  check if he wants it: `./run.sh rediscover-preview` and read
+  the max-per-album count in the summary line.
+
+## 2026-12-16 — EXPERIMENTAL: Flow polish learns reverse moves (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-15.1 (time-aware arc, swap+relocate polish,
+live AI-tag listing, rough-transition report).
+
+What changed, nothing else:
+- The Flow polish pass swapped pairs and relocated single songs,
+  but a short run can sit backwards as a whole, descending where
+  the arc climbs (or climbing where it falls), even when no
+  single swap or relocation in it helps, because fixing one song
+  at a time breaks its neighbours. The polish now also reverses
+  interior runs of 3 to 7 songs (`reverse_pass` in
+  seter_shuffle/flow.py), under exactly the swap rules: kept
+  only when it strictly lowers the order's total cost (arc miss,
+  directional, genre, year, flat repeat, mood, artist/album
+  spacing, energy jumps past 15), opener and closer never move,
+  no new back-to-back artist or album repeat.
+- Reversal runs as its own phase after swaps and relocations
+  converge, then the phases repeat until a full round improves
+  nothing (a reversal can unlock a swap, and so on). Every move
+  strictly lowers the cost, so the result never costs more than
+  the swap+relocate polish.
+- Measured here on synthetic pools (30 seeds each, 50 picked,
+  reversal after the swap+relocate polish converged): a small
+  60-song pool's cost fell a further 3.70 on average (15 of 30
+  runs improved, 1.23 moves per run), a bimodal cold/hot pool
+  fell 3.88 (18 of 30), a dense 200-song pool barely moved
+  (0.15, 4 of 30). Synthetic pools, not his library. A 400-song
+  set polishes in about 2.8s count-based and 3.4s time-aware
+  here; the default 50-song set is unchanged in feel.
+- Tests: 981 pass (976 + 5 new in
+  tests/test_flow_reverse_polish.py: a pinned pool where
+  swap+relocate converges at cost 200.75 and reversal reaches
+  197.25, cost never rising vs no-reverse with ends fixed and
+  no new back-to-back repeats over 20 pools, the final order
+  brute-force checked as a local optimum under the full cost
+  for every swap, relocation, and reversal in the window,
+  time-aware orders valid and no worse under their own clock
+  targets, small sets and determinism). No older pinned orders
+  changed. Mutation check: reverse window 0 fails the pinned
+  test.
+- Known limits: reversal is still local (runs up to 7) and the
+  cost is still a definition, not a listening test; a dense
+  pool gains almost nothing. No bridge or run.sh change, so no
+  new untested-on-Mac bridge code. Mac spot check if he wants
+  it: `./run.sh flowPreview` and read the arc chart and
+  transition report; the order itself is the change.
+
+## 2026-12-15 — EXPERIMENTAL: Flow polish learns relocate moves (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-14.1 (time-aware arc, swap polish, live AI-tag
+listing, rough-transition report).
+
+What changed, nothing else:
+- The Flow polish pass only swapped pairs of nearby songs, so
+  every song between a swapped pair stayed put. Some orders no
+  single swap can fix are one relocation away: a song a few slots
+  from where it belongs, where moving it there (shifting the
+  songs between by one) lowers the cost but trading it with the
+  song at its home slot does not, because that song then lands in
+  the wrong place. The polish now also relocates each interior
+  song up to 6 positions either way (`relocate_pass` in
+  seter_shuffle/flow.py), under exactly the swap rules: kept only
+  when it strictly lowers the order's total cost (arc miss,
+  directional, genre, year, flat repeat, mood, artist/album
+  spacing, energy jumps past 15), opener and closer never move,
+  no new back-to-back artist or album repeat.
+- The two move kinds run in phases, not interleaved: swaps
+  converge first (that phase is the old polish exactly), then
+  relocations, then swaps again, alternating until a relocation
+  phase improves nothing. Interleaving was tried first and the
+  tests caught it ending worse than swap-only on some pools (an
+  early relocation blocks a better swap sequence; greedy paths
+  are not interchangeable). Phases guarantee the result never
+  costs more than the swap-only polish.
+- Measured here on synthetic pools (30 seeds each, 50 picked,
+  relocation after the swap polish converged): a small 60-song
+  pool's cost fell a further 5.96 on average (22 of 30 runs
+  improved, 2.33 moves per run), a bimodal cold/hot pool fell
+  7.67 (18 of 30, jumps over 20 fell 2.13 to 2.00), a dense
+  200-song pool barely moved (0.28, 5 of 30). Relocation earns
+  its keep where the pool is too thin for swaps to fix the order.
+  Synthetic pools, not his library. A 400-song set polishes in
+  about 3.2s count-based and 4.1s time-aware here (was about
+  2.5s swap-only); the default 50-song set is unchanged in feel.
+- Tests: 976 pass (971 + 5 new in
+  tests/test_flow_relocate_polish.py: a pinned pool where swaps
+  converge at cost 229.5 and relocation reaches 227.25, cost
+  never rising vs swap-only with ends fixed and no new
+  back-to-back repeats over 20 pools, the final order brute-force
+  checked as a local optimum under the full cost for every swap
+  and relocation in the window, time-aware orders valid and no
+  worse under their own clock targets, small sets and
+  determinism). No older pinned orders changed. Mutation check:
+  relocate window 0 fails the pinned test.
+- Known limits: relocation is still local (6 positions) and the
+  cost is still a definition, not a listening test; a dense pool
+  gains almost nothing. No bridge or run.sh change, so no new
+  untested-on-Mac bridge code. Mac spot check if he wants it:
+  `./run.sh flowPreview` and read the arc chart and transition
+  report; the order itself is the change.
+
+## 2026-12-14 — EXPERIMENTAL: Flow names its rough transitions (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus the 2026-12-11 time-aware arc, the 2026-12-12 polish pass,
+and the unpublished 2026-12-13 live AI-tag listing, which ships
+in this same build (its push did not complete on 2026-12-13).
+
+What changed, nothing else:
+- `flow` and `flowPreview` now print a rough-transition report
+  under the arc chart and runtime line
+  (`flow_transition_report` in seter_shuffle/flow.py, wired in
+  cli.py): every neighbouring pair whose energies differ by more
+  than 15, the jump size the polish pass already charges for,
+  worst first, capped at five with the remainder counted. Each
+  line names both positions and both songs with their energies
+  and the jump size, so a lurch the chart bucketed away is
+  findable in the playlist. A smooth order prints one line
+  saying so with its biggest step, so silence never means the
+  check did not run. Fewer than two songs, or energies that do
+  not line up with the tracks, prints nothing.
+- Print-only: ordering, files, and playlists are untouched, and
+  `--quiet` still suppresses it with the rest of the preview.
+- Tests: 971 pass (965 + 6 new in
+  tests/test_flow_transition_report.py: exact worst-first lines,
+  a jump of exactly 15 not counting as rough, the five-line cap
+  with the rest counted and equal jumps in playlist order, the
+  smooth-order line, no-pair cases, and a CLI flowPreview run
+  proving the report prints after the chart). Four older
+  pinned-output tests updated for the new tail lines (arc
+  summary tail x2, chart rows, runtime line position), each
+  noting the 2026-12-14 report. Mutation check: counting a jump
+  of exactly 15 as rough fails 2 of the 6 new tests.
+- Known limits: energy is the only signal in the report; a
+  same-energy genre clash still will not show. No bridge or
+  run.sh change, so no new untested-on-Mac bridge code, but the
+  report (and the 2026-12-13 live AI-tag lines shipping with
+  it) still want one real Mac Flow run to eyeball. Mac spot
+  check if he wants it: `./run.sh flowPreview`, read the report
+  under the chart, and with AI on and uncached songs in the
+  pool, watch the AI tag lines land during the fetch.
+
+## 2026-12-13 — EXPERIMENTAL: Flow lists each AI tag live as it is fetched (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus the 2026-12-11 time-aware arc and the 2026-12-12 polish pass.
+Spencer asked for this 2026-12-13 for the next experimental build.
+
+What changed, nothing else:
+- While Flow fetches AI tags, each song is listed live as it is
+  fetched instead of the run staying silent until the final
+  "AI tags:" summary. One line per song that needed fetching,
+  emitted the moment its batch or single retry returns
+  (`FlowTagger._emit_progress` in seter_shuffle/ai_tags.py):
+  `AI tag 3/45: Artist - Title (energy 72, mood driving)`, with
+  the running count and total, artist and title, and the fetched
+  energy and mood when available (energy alone when the model
+  returned no usable mood). A song attempted and failed lists as
+  `(failed, keeping heuristic energy)` when it fails. Lines go to
+  stderr through `_stderr_log`, which flushes every line, so they
+  appear during the run in the terminal and in the daily log
+  (run.sh captures stderr into daily.log / run.log via tee). The
+  final summary line in cli.py now flushes too.
+- Cached songs get no individual line and are not in the total:
+  the count is over songs that needed fetching this run, so a
+  fully cached run lists nothing. Songs never attempted because
+  tagging stopped (license not accepted, time budget, consecutive
+  failures, `fm` missing) are not listed one by one; the existing
+  "AI tagging stopped: ...; N songs keep heuristic energy" line
+  covers them, so an early stop does not flood the log with the
+  whole pool. Songs given up on inside a chunk when the time
+  budget runs out mid-retry are listed as failed, matching how
+  they were already counted.
+- `--quiet` suppresses the progress lines and the summary (it
+  prints nothing but errors); the stopped line still prints.
+  Callers that pass a silent `log` get silent progress too, since
+  progress defaults to the log sink.
+- Fixed along the way: an AiUnavailable partway through a chunk
+  (for example the license wall on a single-song retry after a
+  partly successful batch) used to discard the whole chunk,
+  including songs already fetched. Those songs now stay tagged
+  and cached, the attempted song lists as failed, and only the
+  never-attempted remainder counts as skipped.
+- Tests: 965 pass (956 + 9 new in tests/test_ai_tag_progress.py,
+  covering lines emitted during tagging proven by a fake-`fm`
+  runner snapshotting the progress sink at each respond call
+  (first batch's lines out before the second batch is called),
+  exact line format with count/total/artist/title/energy/mood,
+  cached songs getting no line and not counting in the total,
+  failure lines, retry lines landing after batch lines, energy
+  without mood, the mid-chunk-unavailable partial keep, a
+  flush-per-line check on the default stderr sink, and CLI runs
+  proving progress precedes the summary on stderr and --quiet
+  suppresses both). Mutation check: buffering the lines instead
+  of emitting them fails 8 of the 9 new tests.
+- Known limits: a batch of 20 still returns all at once, so its
+  20 lines land together when the batch returns; the liveness is
+  per batch or per single retry, which is as fine as `fm` allows.
+  No bridge or run.sh change, so no new untested-on-Mac bridge
+  code, but the live lines still want one real Mac Flow run to
+  eyeball. Mac spot check if he wants it: `./run.sh flowPreview`
+  with AI on and uncached songs in the pool, watch the lines land
+  during the fetch, then check they are in the daily log after a
+  daily run.
+
+## 2026-12-12 — EXPERIMENTAL: Flow polish pass, nearby swaps that strictly lower the order's cost (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-06.1 and the unpublished 2026-12-11 time-aware
+arc, which ships in this same build.
+
+What changed, nothing else:
+- After the greedy Flow walk, interior pairs within 6 positions
+  are tried as swaps (`_polish_flow_order` in
+  seter_shuffle/flow.py) and a swap is kept only when it strictly
+  lowers the order's total cost: arc miss, directional, genre,
+  year, flat repeat, mood, artist/album spacing (1000 each), and
+  energy jumps past 15 between neighbours at 2 per extra point.
+  Passes repeat until no swap improves, capped at 8. The opener
+  and closer never move, and no swap may create a back-to-back
+  artist or album repeat the walk did not leave (the flat spacing
+  charge cannot tell adjacent from two-apart, and measured here
+  it traded the latter for the former to save jump cost).
+- The jump term lives only in the polish pass, not the walk:
+  measured 2026-12-12, charging it during the walk bought almost
+  no smoothness and cost real arc accuracy (bimodal pool arc RMS
+  8.8 to 10.6 at weight 0.5, 13.9 at weight 1.0), because the
+  walk cannot see that a later song would have bridged the gap.
+  The polish pass can, and strict-improvement-only means it can
+  never make the order worse by its own cost.
+- Measured here on synthetic pools (30 seeds each, 50 picked,
+  energies 30..98 unless noted): small 60-song pool jumps over 20
+  fell 1.27 to 0.43 per run, arc RMS 6.59 to 6.47, genre cost
+  147.5 to 146.6; bimodal cold/hot pool jumps 2.40 to 2.07, RMS
+  8.90 to 8.78; dense 200-song pool RMS 2.11 to 2.12, genre cost
+  unchanged at 60.0, mean step 2.68 to 2.71. Synthetic pools, not
+  his library.
+- Scoring is span-local (only positions a swap can affect,
+  including time-aware target shifts between the swapped songs),
+  so a 400-song set polishes in about 2.5s instead of 13s; the
+  default 50-song set takes about 0.1s.
+- Tests: 956 pass (949 + 7 new in tests/test_flow_polish.py,
+  covering a known arc-error improvement 55 to 49, cost never
+  rising and ends never moving over 20 random pools, no new
+  back-to-back artist, small sets, determinism, time-aware
+  validity, and range targets matching full targets). Four older
+  pinned orders updated where polish found a better interior
+  order (relative arc, dense pool, spacing-vs-stranding, dense
+  relative pool), each with the reason in the test. Mutation
+  check: polish window 0 fails 2 of the new tests.
+- Known limits: the polish cost is a definition, not a listening
+  test; it can trade a little arc accuracy for fewer big jumps
+  (the dense relative pool test pins one such trade). It only
+  reorders songs the walk already picked, never changes the set.
+  No bridge change. Mac spot check if he wants it:
+  `./run.sh flowPreview` and read the arc chart and runtime line.
+
+## 2026-12-11 — EXPERIMENTAL: the Flow arc follows listening time, not song count, plus a runtime line (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-06.1.
+
+What changed, nothing else:
+- The Flow walk used to advance the arc by song count, so the peak
+  landed at two thirds of the songs no matter how long they run:
+  long openers pushed the peak late in listening time, short
+  openers pulled it early. When at least 80% of the pool carries a
+  usable duration (the dump already writes duration_ms), each slot
+  now aims at the shape's target for the fraction of the runtime
+  already played (`flow_target_energy_fraction` in
+  seter_shuffle/flow.py, the time-aware twin of
+  flow_target_energy; all four shapes work by time). The runtime
+  estimate is elapsed time plus one pool-median duration per
+  remaining slot, so it corrects itself as picks land and the arc
+  always completes on the last song. A first version estimated a
+  fixed runtime (flow_size x median) and simulation caught it
+  ending a long-opener set at energy 60 instead of falling to the
+  tail; the remaining-slots estimate fixed that. A picked song's
+  duration is capped to [median/3, 3x median] so one interlude or
+  one 20-minute track cannot skew the clock, an unknown duration
+  counts as the median, and below 80% coverage (or with junk,
+  wrong-length, or no durations, or a set under 3 songs) the walk
+  is the old count-based one exactly.
+- `flow` and `flowPreview` print a "Flow runtime: about Xh YYm of
+  music (N songs, durations known for K)." line under the arc
+  chart when at least 80% of the ordered songs carry durations
+  (`flow_runtime_summary`); a song without one is estimated at the
+  median of the known ones, and the line says how many were known
+  so the estimate never poses as exact. `--quiet` still prints
+  nothing.
+- Measured here on synthetic pools (energies spread 35..95, 50
+  songs picked): calm-long/hot-short durations moved the peak
+  from 0.64 to 0.67 of the runtime and roughly halved the
+  time-weighted distance from the ideal arc (RMS 4.5 to 2.3);
+  calm-short/hot-long improved 2.8 to 2.1, random durations 2.3
+  to 1.2, equal durations 1.0 to 0.5. These are synthetic pools,
+  not his library.
+- Tests: 949 pass (929 + 20 new in tests/test_flow_time_arc.py,
+  covering the fraction targets for all shapes, the peak landing
+  at two thirds of runtime, time-vs-count RMS on long-opener and
+  short-opener pools, equal durations, sparse/junk/wrong-length
+  durations falling back to the count arc exactly, the two-song
+  set, a 10-hour opener not hijacking the clock, prepare_flow
+  end to end, the runtime summary formats and 80% floor, and the
+  CLI line appearing only with durations). Mutation checks:
+  disabling the clock fails 7 of the new tests; removing the
+  duration cap fails the huge-track test.
+- Known limits: the clock trusts the dump's durations, so a
+  library whose duration_ms values are wrong gets a wrong clock
+  (the 80% floor and the cap bound the damage, and the order is
+  still a valid Flow order either way). The runtime line is an
+  estimate whenever any duration is unknown. No bridge change:
+  duration_ms was already in the dump. Mac spot check if he wants
+  it: `./run.sh flowPreview` and read the runtime line under the
+  chart.
+
+## 2026-12-06 — EXPERIMENTAL: flowPreview draws the energy arc as a chart, not just its numbers (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.2.
+
+What changed, nothing else:
+- Both `flow` and `flowPreview` now print an ASCII energy-arc
+  chart under the "Flow arc: ..." summary line: one marker per
+  position bucket, top row highest energy, 40 columns wide and 8
+  rows tall (`flow_arc_chart` in seter_shuffle/flow.py, wired in
+  seter_shuffle/cli.py). The summary line gives the numbers; the
+  chart shows the shape of the whole order at a glance. Songs
+  sharing a column (a long order in a narrow chart) show their
+  highest energy, so a peak is never hidden by bucketing, and a
+  flat order draws one horizontal line on the middle row. It
+  changes nothing: it only describes an order already computed,
+  and `--quiet` still prints nothing.
+- Tests: 929 pass (919 + 10 new in tests/test_flow_arc_chart.py,
+  covering the rise-and-fall shape, flat and single-song orders,
+  bucketed peaks staying visible, width/height dimensions, every
+  song landing in exactly one row, the CLI output, and the chart
+  drawn from prepare_flow's own energies). The two older
+  flowPreview arc tests in tests/test_flow_preview_arc.py were
+  updated to pin the chart as the tail of the output instead of
+  the summary being the last line. A mutation check flipping the
+  bucket peak to its lowest song fails both bucket tests.
+  bash -n clean on run.sh (untouched).
+- Known limits: the chart is print-only and terminal-width fixed
+  at 40 columns; a pool whose energies cluster into a few bands
+  leaves blank rows between them, which is the honest shape, not
+  a missing row. Mac spot check if he wants it: `./run.sh
+  flowPreview` and read the chart under the summary line.
+
+## 2026-12-04 — EXPERIMENTAL: post-daily iCloud sync progress bar, so he knows when it is safe to open Music on his phone (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 and the 2026-12-04 song overviews (783486a9),
+daily self-heal (4477122a) and HTML Options page (77c3c17a).
+
+What changed, nothing else:
+- After `run.sh daily` finishes applying changes, run.sh polls the
+  Music app and shows a live terminal progress bar until the library
+  is fully synced, then prints "library fully synced, safe to use
+  your phone" and sends that as a notification. The bar counts
+  tracks still in a waiting/uploading cloud state (new read-only
+  AppleScript bridge/sync-status.applescript prints one JSON
+  object: icloud_library, total, pending, waiting, uploading,
+  unknown, synced) and reports synced/total in a 30-wide bar,
+  polling every 10 seconds.
+- Honest limit: Music exposes no "sync in progress" flag to
+  scripting, so the pending count is the measurable part, and
+  playlist-order sync has no direct signal. Once pending hits
+  zero the bar waits one short settle window (default 90s, still
+  polling, so a count that climbs again resumes the bar) before
+  declaring synced.
+- Edges: if iCloud Music Library looks off (every track unknown),
+  it says so once and skips the bar; if sync stalls, it times out
+  after 15 minutes and reports the partial state instead of hanging;
+  if the daily run changed nothing, a single line is printed
+  instead of a bar; Ctrl-C ends the wait as partial, never a crash.
+  Fail-soft is mandatory: the lock is released before the bar
+  (holding it up to 15 minutes would refuse a manual run started
+  during the wait), the bar call is guarded under set -e, every
+  outcome is logged, and on any error it logs and prints a plain
+  status line instead. Dry runs exit before the bar (nothing
+  applied). SETER_NO_SYNC_BAR=1 skips the bar after a daily run.
+- `./run.sh sync-status` (main menu choice 11) prints the same
+  one-shot status without waiting, returns early before the
+  library dump (it never needs one, and a dump failure must never
+  hide a sync answer), takes no lock, and always exits 0 like
+  daily-status: a pending sync is not a failure of the command.
+  The module's own exit codes (0 synced / 1 pending / 2 skipped /
+  3 unavailable) are available with --once. Poll/timeout/settle
+  are tunable with --poll-seconds/--timeout-seconds/--settle-seconds
+  or SETER_SYNC_POLL_SECONDS/SETER_SYNC_TIMEOUT_SECONDS/
+  SETER_SYNC_SETTLE_SECONDS (CLI wins over env wins over defaults).
+- Fixed along the way: the printed menu list had 11 %s for 12
+  args, so "0) Quit" printed on a second printf pass followed by
+  ten blank lines. It now has 13 %s for 13 args (title + 11
+  choices + quit), and choice 11 is listed.
+- Tests: 919 pass (868 + 43 new in tests/test_sync_progress.py,
+  covering parsing, rendering, the bridge query, the wait loop
+  including settle/climb/timeout/iCloud-off/empty/Ctrl-C/tty vs
+  non-tty, one-shot exit codes and main() end-to-end against a
+  stub osascript, and 8 new in tests/test_sync_bar.py, covering
+  the real run.sh sync-status command against a fake install tree
+  with a stub osascript, the lock skip, menu choice 11, and the
+  daily-block wiring). A mutation check flipping the pending==0
+  gate fails 8 of the new tests plus 1 error. bash -n clean on
+  run.sh.
+- Known limits: the AppleScript is UNVERIFIED ON A MAC until
+  Spencer runs it (the bridge cannot run on this Linux VM); the
+  bar measures cloud-status counts, not playlist-order sync, and
+  the settle window is the only guard for that. Mac spot check if
+  he wants it: install the build, run `./run.sh sync-status`, run
+  a daily, watch the bar, and confirm the "safe to use your phone"
+  line appears.
+
+## 2026-12-04 — EXPERIMENTAL: HTML Options page with real buttons, same 19 settings as the terminal Options submenu (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 and the 2026-12-04 song overviews (783486a9)
+and daily self-heal (4477122a).
+
+What changed, nothing else:
+- `./run.sh options-page [port]` (main menu choice 10) serves the
+  Options page on 127.0.0.1 only (default port 8901, next free
+  port if busy), prints the URL and opens it in his browser;
+  Ctrl-C stops it. A small standard-library-only server
+  (seter_shuffle/options_page.py, ThreadingHTTPServer, no
+  internet, no extra dependencies) serves one page with real
+  toggles, dropdowns, number inputs and buttons for all 19
+  settings, grouped AI + Flow / Shuffle / Rediscover / Dedupe +
+  probes, each with a plain one-line description.
+- The page never touches a settings file: it reads through
+  `run.sh options-state` (one JSON object, all 19 settings with
+  value and env_locked) and writes through `run.sh options-set
+  <key> <value>` (one OK/ERROR line, exit 0/1), which use the same
+  getters, validators and setters as the menu, so the page and the
+  menu always agree. The terminal Options menu is untouched and
+  still offers all 19 entries.
+- Env overrides still win: a setting whose SETER_* var was set
+  before the process started shows as locked on the page and a
+  change is refused, exactly like the menu. The server scrubs
+  every SETER_* option var from the environment it hands to run.sh
+  children (run.sh exports file values into its children's env)
+  and re-adds only the user's real overrides from
+  SETER_OPTIONS_PAGE_OVERRIDES, built by run.sh from the
+  OPTIONS_*_ENV_SET markers, so a file value never masquerades as
+  an override. The playlist rows use the Music playlist list when
+  available (SETER_MENU_LIST_FILE is the test hook) and fall back
+  to typed names; options-page, options-state and options-set skip
+  the single-run lock like the menu (they touch no playlist).
+- Fixed along the way: the song-overviews toggle could never work
+  in a real run.sh invocation. options_overviews_env_set checked
+  the VALUE of SETER_AI_OVERVIEWS, and load_persisted_options
+  always exports it (0/1) from the marker file when the env was
+  not set, so the menu's choice 19 and options-set always
+  reported "set by SETER_AI_OVERVIEWS=1 in the environment" and
+  never toggled. It now checks the
+  OPTIONS_AI_OVERVIEWS_ENV_SET marker, like the other 18
+  settings. The existing overviews/menu tests never saw it
+  because they call menu_options without load_persisted_options.
+- Tests: 868 pass (830 + 38 new in tests/test_options_page.py, and
+  two lock-list pins updated in tests/test_run_lock.py and
+  tests/test_shuffle_preview.py): options-state reports all 19
+  defaults with correct types and clean JSON stdout, options-set
+  round-trips toggles/numbers/enums/playlists and rejects bad
+  values, unknown keys and env-locked changes without touching
+  the file, menu changes show up in options-state and vice versa,
+  the server serves the page and all 19 settings, POSTs round-trip
+  to the files on disk and reject bad/env-locked values, a
+  file-exported SETER_* var is scrubbed and not treated as an
+  override, playlists come from the fixture or report unavailable,
+  and the real options-page command serves the page. A mutation
+  check reverting the overviews fix fails the two overviews tests.
+
+## 2026-12-04 — EXPERIMENTAL: daily self-heal, so a dropped launchd schedule repairs itself on the next manual run (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 and the 2026-12-04 song overviews (783486a9).
+
+What changed, nothing else:
+- The 8am job com.seter.python.daily fired Nov 2 08:08, Nov 4 08:52,
+  Nov 7 08:51 2026 (all late, the Mac asleep at 8am, ran on wake),
+  then never again; every run since is manual and works fine. The
+  plist is correct (8am, daily.sh, 'My New Sandwich Recipe') and
+  his Mac is still on stable v3.5, so the exp-2026-11-27.1 fix
+  never reached it. Why the job got unloaded after Nov 7 is
+  unknown, and a plist on disk is not a loaded job, so run.sh now
+  checks on every interactive manual invocation: if the plist
+  exists but `launchctl list` shows no com.seter.python.daily,
+  run.sh reloads it (same bootout then bootstrap/load sequence
+  setup-python.sh uses) and verifies, logging the repair to
+  run.log. If the reload fails it logs the exact setup re-run /
+  launchctl load command instead, and the run continues.
+- Fail-soft by construction: the check runs before the lock and
+  its call is guarded, every fallible step is guarded, it logs
+  nothing when the job is loaded, and it logs to the file only,
+  never to stdout (report commands print to stdout). It skips
+  when stdin is not a terminal (launchd, scripts, pipes), when a
+  locked parent holds the run (daily.sh children, self-probe
+  children), when launchctl or the plist is missing, and for
+  daily-status, which stays read-only; SETER_NO_DAILY_SELFHEAL=1
+  opts out, SETER_DAILY_SELFHEAL_FORCE=1 is a test-only override
+  for the terminal gate. It never touches the v2.6 job
+  com.seter.daily or any other job, and never unloads anything
+  except the known plist as part of the reload.
+- Tests: 830 pass (818 + 12 new in tests/test_daily_selfheal.py):
+  loaded means one list call and no log, unloaded is reloaded
+  (bootout, bootstrap, verify list) and the repair is logged,
+  bootstrap failure falls back to load, a failed reload is logged
+  and the run still exits 0, no launchctl / missing plist / lock
+  held / opt-out / no tty without the force override all skip
+  silently, daily-status never repairs (its own list call only),
+  the self-heal ships once in run.sh and touches no other job,
+  and the repair logs to the file only, never stdout. A mutation
+  check on a copy (self-heal returning early) fails 5 of the new
+  tests. run.sh passes `bash -n`.
+- Still unproven on a Mac: the repair has only been exercised
+  here against a stub launchctl, not a real dropped job. Mac spot
+  check: install the build, run `./run.sh daily-status`, boot the
+  job out by hand, run anything in run.sh, and check daily-status
+  again. The Dec 4 8am test still stands: something rewrote the
+  install + plist on his Mac Dec 3 22:16 PT (looks like a setup
+  re-run); if that re-loaded the job, Dec 4 8am fires on its own
+  and this fix is the backstop for the next time it drops.
+
+## 2026-12-04 — EXPERIMENTAL: song overviews for the AI tagger, vibe-first, so Flow places songs from what they sound like (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-03.1 (777 tests).
+
+What changed, nothing else:
+- The on-device model cannot search the web, so it tagged from
+  title/artist/genre/year/BPM alone and guessed wrong on songs it
+  did not know. There is now a fetcher (seter_shuffle/
+  song_overviews.py) that writes one .txt per song into the AI
+  state dir's song-overviews/, and the tagger reads it as vibe
+  context. Sources are key-free only (Wikipedia REST summary API
+  for the overview text, MusicBrainz for genre tags; the dump
+  already knows album and year, so no release lookup is needed).
+  No API key is ever required.
+- Each file is vibe-first, per Spencer's 2026-12-03 clarification:
+  "Sounds like" genre tags, then a Vibe section trimmed to the
+  sentences that describe sound, mood, energy and tempo (chart
+  trivia and recording history are dropped), then one brief Facts
+  line (album, year) and the source URL. A song article is used
+  when one exists, else the artist's article, marked as such; a
+  page that is not the song (a colour, a film, a disambiguation
+  page) is rejected and the song is skipped, never given a wrong
+  overview.
+- `./run.sh fetch-overviews [limit]` (menu choice 9) fetches only
+  songs with no cached .txt, so a re-run is cheap and deleting a
+  .txt is how a song gets re-fetched; `--limit N` backfills in
+  chunks. Fetches are polite (descriptive User-Agent, 0.5s
+  between Wikipedia requests, 1s before MusicBrainz) and
+  fail-soft: offline, rate-limited, or article-less songs are
+  skipped and counted, never crash the run, never block tagging.
+  Fetching writes only .txt files; it never touches a playlist.
+- When AI tagging runs, a track with an overview gets its vibe
+  notes in the tagging prompt ("Vibe notes (sound, mood and
+  energy — use these to place each song on the energy curve)"),
+  and the instructions say to use them to judge energy and mood,
+  with facts like year secondary. The tag signature covers the
+  overview text, so a song is re-tagged when its overview appears
+  or changes; a song without one tags exactly as before. The
+  prompt version bumped to 3, retiring v2 tags on the next AI
+  Flow run (a one-time re-tag, fail-soft and time-budgeted).
+- Overviews are on by default and toggleable: Settings
+  .ai_overviews, --ai-overviews / --no-ai-overviews,
+  SETER_AI_OVERVIEWS, and menu Options choice 19, saved as the
+  ai-overviews-off marker file (the default is on, so the marker
+  only exists to turn them off). The Options page now shows all
+  nineteen choices.
+- Tests: 818 pass (777 + 41 new: 35 in tests/test_song_overviews.py,
+  4 in tests/test_ai_tags.py, 2 in tests/test_menu_full_options.py):
+  slug folding and capping, vibe sentences winning over chart
+  trivia with a first-sentences fallback, the vibe-first file
+  format with facts brief and the artist fallback marked, the
+  store roundtrip and atomic writes, the fetch chain (song
+  article, title fallbacks, disambiguation skipped, non-song page
+  rejected, artist fallback, offline as None, MusicBrainz failure
+  still building an overview, polite delays taken), the backfill
+  (cached skipped, same song fetched once, limit caps, empty
+  artist/title skipped, a fetcher bug counted not fatal), a CLI
+  fetch-overviews run against a local HTTP server standing in for
+  both APIs, the --ai-overviews flag / env / garbage-env rules,
+  the tagger sending vibe notes to fm and re-tagging when an
+  overview appears (and not when overviews are off), the prompt
+  unchanged without overviews, and the Options 19 toggle plus its
+  env override refusal. A mutation check on a copy (vibe picking
+  returning the whole extract, the prompt ignoring overviews)
+  fails 3 of the new tests. A live smoke test against the real
+  Wikipedia + MusicBrainz APIs fetched Coldplay - Yellow correctly
+  (alternative rock / britpop / rock, mood sentence kept) and
+  skipped a fake song gracefully.
+- Still unproven on a Mac: the fetch and a real AI Flow run with
+  overviews have only been exercised here against fixture
+  libraries and the live APIs, not a real library. Nothing about
+  shuffle, Rediscover, dedupe, undo, restore, Flow ordering, the
+  daily run, or the bridge changed.
+
+## 2026-12-03 — EXPERIMENTAL: Flow skips songs played in the last N days, so a Flow set is fresh instead of a replay (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-02.1 (763 tests).
+
+What changed, nothing else:
+- Flow used to pick from every eligible song, so a run could replay
+  songs he had just heard that morning. It now takes a skip-recent
+  window: `flow_skip_recent_days` in Settings (default 0 = off, the
+  old behaviour), `--flow-skip-recent-days` on the CLI,
+  `SETER_FLOW_SKIP_RECENT_DAYS` in the environment, and menu Options
+  choice 18, which sets 0-90 days and saves the pick in the
+  `flow-skip-recent-days` file under the settings dir (run.sh
+  `options_flow_skip_recent_days` /
+  `options_set_flow_skip_recent_days`, loaded by
+  `load_persisted_options` like the other settings, env wins
+  over the file). With 7 set, a song played 0-6 days ago is left
+  out of the pool, one played exactly 7 days ago is in, and a song
+  with no played date is never skipped; a played date in the future
+  counts as played today (the dump labels local wall-clock time as
+  UTC, so a one-hour DST skew can push a just-played song past
+  "now"). The skip is a filter in `prepare_flow`, not a score: the
+  survivors keep their energies and their walk order, and the
+  "eligible" count in the Flow header reflects the filtered pool.
+  When the skip would leave nothing eligible, Flow falls back to
+  the full eligible set with a stderr warning instead of failing
+  the run, so a small library where everything was played yesterday
+  still gets a Flow set; the fallback never resurrects disabled or
+  disliked songs.
+- Measured here on a 6-song pool (played 0, 1, 6, 7, 30 days ago,
+  plus never played, all energy 63): skip 7 leaves exactly the
+  7-day, 30-day, and never-played songs; skip 1 leaves everything
+  but the song played today. The Options page now shows all
+  eighteen choices with the Flow skip recent line.
+- Tests: 777 pass (763 + 14 new: 12 in
+  tests/test_flow_skip_recent.py, 2 in
+  tests/test_menu_full_options.py): the window and its boundary,
+  never-played songs never skipped, a future played date counting
+  as today, the all-recent fallback with its warning (and disabled
+  / disliked songs staying out), the survivors' energies and order
+  unchanged, the CLI flag / env / flag-wins-over-env / garbage-env /
+  clamp rules, the run.sh getter/setter/loader/menu cycle (choice
+  18 sets 7, rejects "abc" and 999, and refuses when the env is
+  set), and the Options page now showing all eighteen choices with
+  the Flow skip recent line. A mutation check on a copy (the skip
+  forced to 0 inside prepare_flow) fails 6 of the 12 new tests.
+- Still unproven on a Mac: the skip is exercised here against
+  fixture libraries, not a real library. Nothing about shuffle,
+  Rediscover, dedupe, undo, restore, the daily run, or the bridge
+  changed.
+
+## 2026-12-02 — EXPERIMENTAL: Flow arc shapes, so Flow can climb, wind down, or peak twice instead of only rising then falling (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-12-01.1 (734 tests).
+
+What changed, nothing else:
+- Flow used to aim at one fixed arc (45..90..40, rising for the
+  first two thirds, then falling). It now takes a shape:
+  `flow_shape` in Settings (default "arc"), `--flow-shape` on the
+  CLI, `SETER_FLOW_SHAPE` in the environment, and menu Options
+  choice 17, which cycles arc, rise, fall, wave and saves the
+  pick in the `flow-shape` file under the settings dir (run.sh
+  `options_flow_shape` / `options_set_flow_shape`, loaded by
+  `load_persisted_options` like the other settings, env wins
+  over the file). The shapes: arc is the original 45..90..40;
+  rise is a steady 40..90 climb; fall is a steady 90..40
+  wind-down; wave runs two peaks, 45..90..55..90..40. The
+  direction penalty, the stranded-song rule, the relative arc
+  rescale, and the AI blending all follow the chosen shape's
+  targets, because they all read the same `flow_target_energy`
+  (now `flow_target_energy(position, total, shape)`; the new
+  `normalize_flow_shape` maps anything unknown to arc, so a bad
+  setting can never break Flow). The default arc is unchanged:
+  the old pins (45 at slot 1 of 9, 90 at slot 6, 40 at slot 9)
+  still hold, and a run with no shape set produces exactly the
+  arc order.
+- Measured here on a graded pool (energies 40..90 in steps of 5,
+  one song per step, total 9): the rise order climbs
+  40, 45, 50, 55, 65, 70, 75, 80, 90; the fall order descends
+  90, 85, 80, 75, 65, 60, 55, 50, 40; the wave order peaks twice
+  (45, 65, 90, 75, 55, 70, 85, 60, 40). End to end on a 30-track
+  banded library (10 cold at energy 33, 10 mid at 63, 10 hot at
+  93, flow_size 12): rise starts at 33 and ends at 93, fall
+  starts at 93 and ends at 33, wave starts at 33, holds a 93,
+  and ends at 33, and each shape tracks its own targets better
+  than the other shapes' targets.
+- Tests: 763 pass (734 + 29 new: 26 in
+  tests/test_flow_shapes.py, 3 in tests/test_menu_full_options.py):
+  the exact targets for all four shapes, the single-song 50.0
+  for every shape, unknown shapes reading as arc (including
+  case-insensitive " RISE "), the walk direction each shape
+  implies, the rescaled targets following the shape, the graded
+  pool orders above, the banded-library end-to-end runs, the
+  CLI flag / env / flag-wins-over-env / garbage-env rules, the
+  run.sh getter/setter/loader/menu cycle (choice 17 cycles
+  arc, rise, fall, wave and back to arc, and refuses when the
+  env is set), and the Options page now showing all seventeen
+  choices with the Flow shape line. A mutation check on a copy
+  (shape forced to arc inside flow_target_energy) fails 11 of
+  the 26 new shape tests.
+- Still unproven on a Mac: the shapes are exercised here
+  against fixture libraries, not a real library. Nothing about
+  shuffle, Rediscover, dedupe, undo, restore, the daily run, or
+  the bridge changed.
+
+## 2026-12-01 — EXPERIMENTAL: Rediscover's skip penalty is halved, so one skip no longer costs half a song's weight (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-30.1 (728 tests).
+
+What changed, nothing else:
+- Rediscover's weight used to divide by (1 + skips), so one skip
+  halved a song's weight and two skips cut it to a third, on top
+  of whatever favorited/rating boosts the song had earned. One
+  skip is often an accidental tap or a mood skip, and genuinely
+  skip-heavy songs are already excluded by eligibility (3+ skips
+  AND more skips than plays), so the divisor only has to rank the
+  songs that survive that cut. The divisor is now (1 + skips / 2):
+  one skip costs a third of the weight instead of half, two skips
+  cost half instead of two thirds, and the penalty still grows
+  with every skip, so the ranking by skip count is unchanged.
+  Measured here before the fix, in a 50/50 pool of never-skipped
+  vs skipped songs (all played 5 times, equally forgotten, 30
+  picks, 20 seeds): once-skipped songs took 207 of 600 picks
+  (34.5%), twice-skipped 167 of 600 (27.8%). After the fix the
+  same pools give 251 of 600 (41.8%, expected 40%) and 207 of
+  600 (34.5%, expected 33.3%). Eligibility, history, the artist
+  cap, the fill, and the final ordering are untouched, and a
+  favorited 4-5-star song skipped once now keeps 70.0 of its
+  weight instead of 52.5.
+- Tests: 734 pass (728 + 6 new in tests/test_rediscover_skip_divisor.py):
+  the exact divisor at 0/1/2/3/8 skips, the penalty still growing
+  with every skip, skip-heavy songs still excluded at weight 0.0,
+  the once- and twice-skipped pick shares, and the boosted-song
+  weight after one skip. One existing pin updated:
+  test_never_played_skips_still_divide now expects 1.0 / 2 x 5
+  (was 1.0 / 3 x 5). A mutation check on a copy (divisor reverted
+  to 1 + skips) fails 7 assertions in the new tests.
+- Still unproven on a Mac: the divisor change is exercised here
+  against fixture libraries, not a real library. Nothing about
+  shuffle, Flow, dedupe, undo, restore, the daily run, or the
+  bridge changed.
+
+## 2026-11-30 — EXPERIMENTAL: Flow's pool draw is stratified by energy, so the arc rises and falls even when hot or cold songs are rare (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-29.1 (719 tests).
+
+What changed, nothing else:
+- When more songs are eligible than `flow_pool_max`, `prepare_flow`
+  used to draw the pool uniform-random (`rng.sample` over the whole
+  eligible list). In a library that is mostly mid-energy songs, the
+  pool could hold too few hot or cold songs for the arc to work
+  with: measured here before the fix, a 10,000-song library that is
+  98% mid-energy (1% cold at energy 33, 1% hot at 93) came back
+  with the arc peaking at 63 instead of 90 and ending at 63
+  instead of 33 on the worst of 30 seeds (mean arc error 11.40,
+  only ~4 cold and ~4 hot picks per run). The pool is now drawn by
+  the new `draw_flow_pool` in flow.py, stratified across four fixed
+  energy bands ([5,40), [40,60), [60,80), [80,101]) with an equal
+  share each (pool_max // 4, the remainder to the lowest bands
+  first). A band with fewer songs than its share contributes all of
+  them, and the leftover slots are filled by a uniform draw over
+  the songs not yet picked, so the pool still reaches pool_max
+  whenever enough songs exist. With no cap (pool_max 0) or no more
+  songs than the cap, the whole list is returned in order, exactly
+  as before, and the draw stays rng-driven, so a seeded run replays
+  it exactly. The walk, the arc, the relative arc, and the AI
+  blending are untouched: only which songs reach the pool changes.
+- Tests: 728 pass (719 + 9 new in tests/test_flow_stratified_pool.py):
+  the draw's quotas on the skewed pool (all 100 cold and all 100 hot
+  songs in a 400-song pool, where a uniform draw holds ~4 of each),
+  shortfall redistribution (a band with 10 songs gives up 90 slots
+  and the pool still reaches 400), an empty band filling without
+  error, out-of-range energies landing in the edge bands, no-cap and
+  under-cap pools returned whole and in order, same-seed determinism,
+  and the end-to-end arc: the skewed library peaks at 93 and ends at
+  33 on every one of 30 seeds (mean arc error 8.54), a balanced
+  library is unchanged (same 8.54), and an all-mid library still
+  completes a full 50-song order. Two mutation checks on copies fail
+  the new tests (the prepare_flow call site reverted to `rng.sample`,
+  1 failure on the skewed arc test; the helper neutered to a uniform
+  draw, 4 failures).
+- Still unproven on a Mac: the draw change is exercised here against
+  fixture libraries, not a real library; the energies it bands on
+  are the same scores Flow already computes. Nothing about shuffle,
+  rediscover, dedupe, undo, restore, the daily run, or the bridge
+  changed.
+
+## 2026-11-29 — EXPERIMENTAL: Shuffle spreads albums apart, not just artists (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-28.1 (704 tests).
+
+What changed, nothing else:
+- Shuffle's repair pass now treats a repeated album within the
+  spacing window as a clash, the same defect class Flow had
+  before its 2026-11-27 fix: a soundtrack or compilation has a
+  different artist on nearly every track, so the artist-only
+  repair was blind to it. Measured here before the fix, a
+  100-song shuffle with 30 tracks from one soundtrack left 14.05
+  same-album clashes per run (worst 17), essentially the
+  pure-random level (15.06), while artist clashes were 0. A swap
+  partner is skipped only when swapping it cannot change either
+  clash count (same artist AND same album), so two same-artist
+  songs from different albums are still tried as partners. The
+  local clash measure counts artist and album clashes separately,
+  so a swap that fixes an album clash while an artist clash stays
+  still counts as progress: with one artist on every track, a
+  position count would never move and the album repair could not
+  see its own progress (caught while writing the tests: the first
+  version of the same-artist test left the order untouched, and
+  the kind-counting fix brought it to 0.5 mean album clashes).
+  `shuffle_tracks` and Rediscover's final ordering both pass album
+  keys through, so both get the spacing; callers that pass no album
+  keys get exactly the old artist-only repair. `album_key` moved
+  from flow.py to artists.py so both Flow and shuffle use one
+  definition (Flow imports it; `flow.album_key` still resolves).
+  The shuffle summary line now reports both counts ("0
+  same-artist clashes ... , 0 same-album clashes ...").
+- Tests: 719 pass (704 + 15 new in tests/test_shuffle_album_spacing.py):
+  the soundtrack pool separated (2.40 mean album clashes, worst 5,
+  artist clashes 0), the harder 45/100 pool improved (18.75 mean vs
+  ~31 random), spacing 1 back-to-back only (0), a single-album pool
+  still completing, blank albums never spaced (identical order to
+  the no-album-keys call), no album keys behaving as before,
+  same-artist/different-album partners tried (1.0 mean, worst 2,
+  vs ~4 random), artist spacing not regressed by album keys
+  (dominant-artist mean 5.95 with album keys vs 6.05 without),
+  the summary album-clash counts, and a Rediscover integration
+  test (album clashes 5.00 to 1.55 per run on the same picks).
+  Two test-design bugs were caught by the mutation checks and
+  fixed: the clash-counting helpers first measured through
+  `_clashes_at`, so a mutant that ignored albums made every count
+  read 0 and the tests pass vacuously (helpers now count directly
+  from the tracks), and the same-artist test first used distinct
+  albums, which can never clash (now five songs from each of two
+  albums). Four mutation checks on copies fail the new tests (the
+  album check removed from `_clashes_at` plus kind-counting
+  reverted, 6 failures; album keys dropped from `shuffle_tracks`,
+  4 failures; album keys dropped from Rediscover's spread, 1
+  failure; the kind-counting revert alone strands the
+  same-artist pool, covered by the same 6).
+- Still unproven on a Mac: the repair change is exercised here
+  against fixture pools, not a real library; the album string
+  comes from the existing dump field, which the bridge already
+  writes. Nothing about undo, restore, the daily run, or the
+  bridge changed.
+
+## 2026-11-28 — EXPERIMENTAL: `shuffle-preview` prints the would-be shuffle order, changes nothing (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-27.1 (687 tests).
+
+What changed, nothing else:
+- New `run.sh shuffle-preview [playlist] [size]` and the matching
+  CLI subcommand (`shuffle-preview`, alias `shufflePreview`):
+  Flow and Rediscover both had preview commands, shuffle did not,
+  so the only way to see what a shuffle looks like was to apply
+  it and rebuild the playlist. The preview runs the same compute
+  as shuffle (the same Fisher-Yates draw, the same artist
+  spacing, the same 100/250/500/1000/all size cap, the same
+  --allow-duplicates rule for one-playlist dumps) and prints the
+  first 25 songs plus the full-list spacing summary, but it never
+  probes a mapping, never takes the run lock (so it runs while a
+  build holds the lock), and never applies. The order files are
+  written to the temp work dir like the other previews and
+  deleted with it on exit. A sized in-place preview is allowed
+  (it only prints the first N), unlike a sized in-place shuffle,
+  which still refuses because it would drop songs. The order is a
+  fresh random draw, so a preview shows what a shuffle looks
+  like, not the exact order a later shuffle will apply, the same
+  convention as flowPreview and rediscover-preview; with the same
+  --seed the preview and shuffle produce the identical order.
+  The old README line saying there is no preview-only shuffle
+  command is fixed to point at this one.
+- Tests: 704 pass (687 + 17 new in tests/test_shuffle_preview.py):
+  the CLI header ("Nothing was changed"), preview lines and
+  spacing summary, the same order as shuffle for the same seed
+  (order files identical apart from the command label), the
+  `shufflePreview` alias, the --size cap, the 25-song truncation
+  with "... and N more", a duplicate ID failing closed without
+  --allow-duplicates and passing with it, the order files written
+  with the preview label; run.sh wiring pins (command list and
+  usage, the read-only no-lock list, shared size parsing with the
+  sized in-place refusal staying shuffle-only, the playlist dump
+  source, the dispatch branch calling `cli shuffle-preview` with
+  no apply_order and no ensure_mapping_for anywhere); and live
+  runs of the real run.sh against a fake install tree with a fake
+  osascript dump (whole-library and playlist+size previews print
+  the order and summary, no lock dir, no mapping file, no backup
+  file; a preview runs while a build holds the lock and leaves
+  the lock alone; a bogus size refuses before any dump). The
+  read-only-list pin in tests/test_run_lock.py now includes
+  shuffle-preview. Three mutation checks on copies fail the new
+  tests (the "Nothing was changed" marker removed, 7 failures;
+  shuffle-preview dropped from the no-lock list, 1 failure; the
+  dispatch calling `cli shuffle` instead, 1 wiring + 3 live
+  failures).
+- Still unproven on a Mac: the preview is exercised here against
+  fixture dumps and a stubbed dump call, not a real library; the
+  dump path is the same one shuffle uses, and the compute is the
+  same one shuffle runs. Nothing about shuffle, flow, rediscover,
+  dedupe, undo, restore, the daily run, or the bridge changed.
+
+## 2026-11-27 — EXPERIMENTAL: Flow spaces albums apart, not just artists (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus the unpublished 2026-11-26 staging (exp-2026-11-26.1 and
+exp-2026-11-26.2: the daily.sh shortcut, AI always on for daily,
+organized previous versions, daily-status, the installer launchd
+check, and the run.sh backups command), neither of which reached
+GitHub: the latest live release is still exp-2026-11-21.2. This
+build folds both in whole, so this tag is the first published
+build to carry them.
+
+What changed, nothing else:
+- Flow album spacing. Artist spacing could not see albums: a
+  soundtrack or compilation has a different artist on nearly
+  every track, so the walk could play three songs from the same
+  album in a row (same genre, era, and energy, so they cluster
+  even though no artist repeats). A track whose album appeared
+  within the last `artist_spacing` picks now costs the same 1000
+  as a repeated artist, so album spacing wins over vibe and over
+  the stranded rule, best effort like artist spacing: when every
+  remaining song shares the album, all of them pay the same
+  penalty and the ranking is unchanged. New `album_key` in
+  flow.py (NFKC + casefold + whitespace collapse; blank album
+  maps to "", never a clash), a parallel `recent_albums` window
+  in `flow_order`, and `prepare_flow` passes the pool's album
+  keys through. The window is the same `artist_spacing` setting,
+  so there is nothing new to configure; shuffle is unchanged.
+- Tests: 687 pass (678 + 9 new in tests/test_flow_album_spacing.py):
+  same-album/different-artist pair separated by the spacing
+  window, single-album pool still completes (best effort),
+  blank albums never spaced, artist spacing still holds with
+  album keys supplied, spacing=1 is back-to-back only, album
+  key case/whitespace folding and blank handling, no album keys
+  behaves as before, and a prepare_flow integration test with
+  two soundtrack songs separated. A mutation check on a scratch
+  copy (album penalty removed) fails 3 of the 9 new tests.
+- Still unproven on a Mac: the walk change is exercised here
+  against synthetic pools, not a real library; the album string
+  comes from the existing dump field, which the bridge already
+  writes. Nothing about undo, restore, the daily run, or the
+  bridge changed.
+
+## 2026-11-26 — EXPERIMENTAL: run.sh backups lists restore points (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-26.1 (669 tests). This build folds exp-2026-11-26.1
+in whole: the daily.sh shortcut, AI always on for daily, organized
+previous versions, daily-status, and the installer launchd check are
+all in this tree.
+
+What changed, nothing else:
+- New read-only command `./run.sh backups [playlist]`: lists the
+  restore points run.sh keeps in $STATE, so a bad build can be
+  undone without digging through the state dir by hand. With a
+  playlist it lists that playlist's main backup, its `.prev`, its
+  `.pre-undo` and `.fix-snapshot`, and its per-run snapshots
+  (newest first, 10 shown, with a count of older ones); with no
+  playlist it lists every `backup-*.txt` in $STATE, newest first
+  (20 shown). Each line gives the song count (one persistent ID
+  per line, "1 song" in the singular) and the modified time. A
+  missing main backup is reported as "none", not an error: undo
+  already refuses on a missing backup, and this is how the user
+  finds which older file to feed `restore` instead. The
+  per-playlist view resolves the file through `backup_path_for`,
+  so a playlist name with spaces or slashes maps to the same
+  sanitized file undo uses. The command takes no lock, dumps
+  nothing, and never touches a playlist, a setting, or a backup
+  file; it is registered alongside daily-status and organize in
+  the read-only list.
+- Tests: 678 pass (669 + 9 new in tests/test_backups_command.py):
+  every backup kind listed with counts and newest-first run
+  snapshots, the none-at-all case, the 10-snapshot and 20-file
+  caps with older/more counts, a playlist name with a space and a
+  slash mapping to the same sanitized file, read-only behaviour
+  (no backup file changed, no lock dir created), and the command
+  appearing in usage. Two mutation checks on copies fail the new
+  tests (the .prev line removed, the snapshot cap changed to 1).
+- Still unproven on a Mac: the command is exercised here against
+  fake state dirs, not a real install; the `date -r` time display
+  is the BSD/GNU-portable form daily-status already relies on.
+  Nothing about undo, restore, or the daily run changed.
+
+## 2026-11-26 — EXPERIMENTAL: daily.sh is a shortcut for run.sh daily, AI always on for daily, organized previous versions (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+plus exp-2026-11-21.2 (652 tests).
+
+What changed, nothing else:
+- `daily.sh` is now only a shortcut: it resolves its own directory
+  and execs `./run.sh daily "$@"`. ALL of the daily logic moved
+  into run.sh as a `daily` subcommand (same probes, mapping checks,
+  manifest, dedupe, shuffle, flow, rediscover, lock, dry run, and
+  log lines; the plist still calls daily.sh with the playlist arg,
+  so the interface is unchanged). The daily run logs to
+  `$STATE/daily.log`, not `run.log`, and run.sh now honors
+  `SETER_STATE_DIR` for that. The lock is taken by the daily
+  section itself (a dry run skips it, a refusal says DAILY SKIPPED
+  with exit 3), and child run.sh calls inherit `SETER_LOCK_HELD=1`
+  as before. The existing daily tests were migrated to the new
+  shape (the stub harness now delegates `daily` to the shipped
+  run.sh while still stubbing the child calls); no behavioral
+  assertion was weakened.
+- AI tagging is guaranteed on for the daily run: the daily path
+  exports `SETER_AI=1` before the flow step and logs that AI
+  tagging is on, so Flow tags with AI even if the `ai-enabled`
+  marker file is gone. Manual runs are unchanged: they still
+  follow the marker and `SETER_AI`.
+- Previous versions are organized. `setup-python.sh install_file()`
+  now keeps a replaced file under
+  `previous-versions/<YYYYMMDD-HHMMSS>/`, preserving its path
+  relative to the install dir, instead of a loose `.bak` file next
+  to the live one. New `run.sh organize` sweeps existing loose
+  `*.bak-YYYYMMDD-HHMMSS` files (top level, `bridge/`,
+  `seter_shuffle/`) into the same buckets, skipping (never
+  overwriting) on a destination collision and reporting the
+  counts; it moves only, never deletes, never touches live files,
+  `$STATE`, or the v2.6 install. setup-python.sh runs that sweep
+  after every install, so installing this build organizes the mess
+  left by older installs automatically. No pruning or deletion was
+  added: every previous-version set is kept.
+- New `run.sh daily-status` (read-only, no lock, no Music changes):
+  prints whether the daily plist exists with its scheduled
+  Hour/Minute and the daily.sh path it calls, whether the job is
+  loaded per `launchctl list` ("cannot check on this system" where
+  launchctl is missing or `launchctl list` fails), the last daily
+  run from `daily.log` with its outcome (`done` vs `DAILY FAILED`
+  with the reason), the AI state (marker present, `SETER_AI` set,
+  effective on/off), and the newest library-manifest date in the
+  install dir's `backups/`.
+- Installer verification: after loading the daily schedule,
+  setup-python.sh now verifies the job is actually loaded
+  (`launchctl list | grep com.seter.python.daily`); if it is not
+  loaded it exits non-zero and prints the exact `launchctl load`
+  command. (The 8am job last fired Nov 7 2026 while the plist sat
+  there looking fine; this is the check that would have caught it.)
+- Tests: 669 pass (652 + 17 new in
+  tests/test_daily_wrapper_organize.py and
+  tests/test_setup_fixes.py): the daily.sh wrapper delegates to
+  run.sh daily with args and hooks intact; the daily run exports
+  `SETER_AI=1` for the flow step with no marker file, and the
+  export exists only in the daily section; organize moves loose
+  .baks into timestamp buckets, skips collisions without
+  overwriting, reports zero on a clean tree, never touches state
+  or sibling dirs, and setup organizes old .baks during install;
+  daily-status reports plist/schedule/script/playlist, the
+  cannot-check launchctl line, done and failed outcomes, AI state,
+  newest manifest, and the nothing-installed case; the launchd
+  verification wiring is pinned. Two mutation checks on copies fail
+  the new tests (AI export commented out, organize destination
+  changed).
+- Still unproven on a Mac: the daily section is reviewed here and
+  exercised through the stub harness, not executed against Music
+  (no osascript or Music app on this machine), so the first real
+  8am run through `run.sh daily` is unproven until it fires;
+  `daily-status`'s launchctl check is Mac-only and untested here
+  (it reports "cannot check on this system" on Linux by design);
+  the organize sweep and the launchd verification are likewise
+  unproven on a real Mac install until setup runs there. The daily
+  job not firing Nov 8-25 is a launchd/scheduling issue, not a
+  code issue: manual runs work, and this build changes no
+  scheduling, only the code the scheduled job calls.
+
+## 2026-11-21 — EXPERIMENTAL: a failed apply now names a flipped mapping (not a stable release)
+
+Experimental only, prerelease if published, never auto-installed,
+never merged into main as stable. Base is the v3.5 stable tree
+(641 tests).
+
+What changed, nothing else:
+- When a build fails verification, `buildAndVerifyMapping` in
+  bridge/apply-order.applescript re-reads the playlist once and
+  reports whether it landed in the exact reverse of the desired
+  order. That pattern is the signature of a flipped recorded
+  mapping: the 2026-11-20 18:40 Flow failure built under
+  "forward", landed exactly reversed, and only a fresh self-probe
+  afterwards measured "reversed". The error now says so plainly
+  and names `./run.sh selfprobe '<target>'` as the next step.
+- Nothing else changes: no retry, no flip, the playlist is still
+  restored from backup before the error is raised, the run still
+  exits non-zero, and a re-read that fails leaves the diagnosis
+  off with the generic error standing. A scrambled or partial
+  landing gets no diagnosis, only the generic error. The presence
+  path is untouched (it ignores order, so a reversed landing
+  verifies there); its result record carries the same field, always
+  false, so callers can read it on either result.
+- Tests: 652 pass (641 + 11 new in tests/test_apply_verify_diagnosis.py):
+  the classification the diagnosis mirrors (exact reverse means the
+  recorded mapping is flipped, anything else means no diagnosis),
+  and static pins that the diagnosis comes from a try-guarded
+  re-read, the restore precedes the diagnosis error, and no build
+  is retried under the opposite mapping. Two mutation checks on
+  copies fail the new tests (branch removed, field dropped).
+- Tests: 652 pass, same count in a fresh extraction of the staging
+  zip.
+- Still unproven on a Mac: the bridge change is reviewed here, not
+  executed (no osascript or Music app on this machine), so the new
+  error text is unproven until a real failed apply shows it. The
+  Mac check is in BRIDGE-SAFETY.md mode 39: build on a throwaway
+  with a deliberately stale mapping and confirm the error names
+  the exact reverse and the self-probe command, with the playlist
+  restored from backup.
+
 ## 2026-11-21 — STABLE: v3.5 (promoted from exp-2026-11-21.1)
 
 Stable release, published as v3.5 (not a prerelease) and marked

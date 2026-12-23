@@ -111,3 +111,16 @@ def artist_compare_key(
     if split_collabs and key:
         key = _primary_artist(key)
     return " ".join(unicodedata.normalize("NFKC", key).casefold().split())
+
+
+def album_key(album: str | None) -> str:
+    """Comparable album key: NFKC + casefold + whitespace collapse.
+
+    Same normalisation as artist_compare_key minus the featuring
+    and collab handling (albums have neither). Blank, whitespace-
+    only, and None map to "" (never a clash), so tracks with no
+    album tag are never spaced against each other.
+    """
+    if album is None:
+        return ""
+    return " ".join(unicodedata.normalize("NFKC", str(album)).casefold().split())
