@@ -109,6 +109,26 @@ class PreviewCircuitBreakerTests(unittest.TestCase):
         self.assertEqual(stats["failed"], 4)
         self.assertEqual(stats["no_match"], 1)
         self.assertEqual(stats["skipped"], 0)
+        self.assertEqual(stats["checked"], 5)
+
+    def test_progress_lines_emitted_with_log(self):
+        logs: list[str] = []
+
+        def empty_get(url, headers):
+            return 200, json.dumps({"results": []})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = FeatureStore(Path(tmp) / "song-features.json")
+            fetch_previews(
+                [_track("p1", name="SongA"), _track("p2", name="SongB")],
+                store,
+                http_get=empty_get,
+                sleep=lambda _s: None,
+                log=logs.append,
+            )
+        self.assertTrue(any("apple preview: 2 songs to check" in m for m in logs))
+        self.assertTrue(any("preview [1/2]: Artist - SongA -> no strict match" in m for m in logs))
+        self.assertTrue(any("preview [2/2]: Artist - SongB -> no strict match" in m for m in logs))
 
 
 class IncrementalSaveTests(unittest.TestCase):

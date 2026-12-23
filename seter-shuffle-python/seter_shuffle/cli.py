@@ -626,15 +626,23 @@ def _cmd_fetch_features(args: argparse.Namespace) -> int:
     misses_recorded = 0
     dirty = False
     unsaved = 0
+    saved_updates = 0
     checkpoint_every = 10
 
     def _checkpoint() -> None:
-        nonlocal dirty, unsaved
+        nonlocal dirty, unsaved, saved_updates
         dirty = True
         unsaved += 1
         if unsaved >= checkpoint_every:
             store.save()
+            saved_updates += unsaved
             unsaved = 0
+            print(
+                f"checkpoint: saved {saved_updates} updates to "
+                f"{ai_dir / 'song-features.json'}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     orig_put_source = store.put_source
     orig_put_miss = store.put_miss
@@ -664,6 +672,8 @@ def _cmd_fetch_features(args: argparse.Namespace) -> int:
                 stats = fetch_reccobeats(
                     tracks, store, spotify_map,
                     limit=args.limit, refresh=args.refresh,
+                    log=lambda message: print(
+                        message, file=sys.stderr, flush=True),
                 )
                 fetched_total += stats["fetched"]
                 print(
