@@ -710,8 +710,10 @@ def _cmd_fetch_features(args: argparse.Namespace) -> int:
                 tracks, store, limit=args.limit, refresh=args.refresh,
                 log=lambda message: print(
                     message, file=sys.stderr, flush=True),
+                deezer_fallback=True,
             )
             fetched_total += stats["fetched"]
+            misses_recorded += stats.get("misses_recorded", 0)
             print(
                 f"Apple preview features: {stats['fetched']} fetched, "
                 f"{stats['cached']} already cached, {stats['failed']} "

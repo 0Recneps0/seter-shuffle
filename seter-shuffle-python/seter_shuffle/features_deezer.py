@@ -347,6 +347,82 @@ def deezer_lookup(
     return feature, "hit"
 
 
+def deezer_preview_lookup(
+    track: Track,
+    http_get: HttpGet | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> tuple[str | None, dict[str, object]]:
+    """Strict-match a track on Deezer and return its HTTPS 30s preview URL.
+
+    Reuses the exact same strict matching rules as `deezer_lookup`
+    (title/version markers, artist prefix+joiner, duration within 3s,
+    album match preferred). Returns (preview_url, provenance) on hit,
+    or (None, {}) on no strict match / no preview. Raises LookupFailed
+    on network, quota, or server errors (never cached as a miss).
+    """
+    get = http_get or default_http_get
+    doze = sleep or time.sleep
+    artist_query = " ".join(track.artist.replace('"', " ").split())
+    name_query = " ".join(
+        _DEEZER_FEAT.sub("", track.name.replace('"', " ")).split()
+    )
+    queries = (
+        f'artist:"{artist_query}" track:"{name_query}"',
+        f"{artist_query} {name_query}",
+    )
+    candidates: list[dict] = []
+    query_used = queries[-1]
+    for query in queries:
+        data = _deezer_get(
+            f"/search?limit=10&q={urllib.parse.quote(query)}", get, doze
+        )
+        results = data.get("data", [])
+        if not isinstance(results, list):
+            raise LookupFailed("unreadable Deezer search results")
+        candidates = _deezer_candidates(track, results)
+        query_used = query
+        if candidates:
+            break
+    if not candidates:
+        return None, {}
+    if track.album and track.album.strip():
+        wanted_album = normalize_name(track.album)
+        album_matches = [
+            c for c in candidates
+            if c["album"] and normalize_name(c["album"]) == wanted_album
+            and wanted_album
+        ]
+        if album_matches:
+            candidates = album_matches
+    verified = [c for c in candidates if c["duration_verified"]]
+    if verified:
+        candidates = verified
+    chosen = candidates[0]
+    full = _deezer_get(f"/track/{chosen['deezer_id']}", get, doze)
+    preview = full.get("preview")
+    if not isinstance(preview, str) or not preview.startswith("https://"):
+        return None, {}
+    full_title = full.get("title")
+    if full_title is not None and _deezer_title(full_title) != _deezer_title(track.name):
+        return None, {}
+    full_artist_obj = full.get("artist")
+    full_artist = (
+        full_artist_obj.get("name")
+        if isinstance(full_artist_obj, dict) else None
+    )
+    if full_artist is not None and not _deezer_artist_matches(
+        track.artist, full_artist
+    ):
+        return None, {}
+    return preview, {
+        "preview_provider": "deezer",
+        "deezer_id": chosen["deezer_id"],
+        "album": chosen["album"],
+        "query": query_used,
+        "duration_verified": bool(chosen["duration_verified"]),
+    }
+
+
 def fetch_deezer(
     tracks: Sequence[Track],
     store: FeatureStore,

@@ -130,6 +130,78 @@ class PreviewCircuitBreakerTests(unittest.TestCase):
         self.assertTrue(any("preview [1/2]: Artist - SongA -> no strict match" in m for m in logs))
         self.assertTrue(any("preview [2/2]: Artist - SongB -> no strict match" in m for m in logs))
 
+    def test_feat_stripped_miss_cached_and_deezer_preview_fallback(self):
+        track = _track("p1", name="ORDER OF PROTECTION (feat. Guest)", artist="A$AP Rocky", duration_seconds=171.8)
+        seen_urls: list[str] = []
+
+        def fake_get(url, headers):
+            seen_urls.append(url)
+            if "itunes.apple.com" in url:
+                return 200, json.dumps({"results": []})
+            if "/search?" in url:
+                return 200, json.dumps({
+                    "data": [{
+                        "id": 999,
+                        "title": "ORDER OF PROTECTION (feat. Guest)",
+                        "artist": {"name": "A$AP Rocky"},
+                        "album": {"title": "Don't Be Dumb"},
+                        "duration": 172,
+                    }]
+                })
+            return 200, json.dumps({
+                "id": 999,
+                "title": "ORDER OF PROTECTION (feat. Guest)",
+                "artist": {"name": "A$AP Rocky"},
+                "preview": "https://cdns-preview.dzcdn.net/stream/x.mp3",
+            })
+
+        def fake_bytes(url, headers):
+            return 200, b"fake-mp3"
+
+        def fake_analyzer(path):
+            self.assertTrue(str(path).endswith(".mp3"))
+            return SourceFeature(
+                source="apple_preview",
+                energy=72.0,
+                confidence=0.55,
+                fetched_at="2026-12-23",
+                provenance={"preview_provider": "deezer", "deezer_id": 999},
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = FeatureStore(Path(tmp) / "song-features.json")
+            stats = fetch_previews(
+                [track],
+                store,
+                http_get=fake_get,
+                http_get_bytes=fake_bytes,
+                sleep=lambda _s: None,
+                today="2026-12-23",
+                analyzer=fake_analyzer,
+                deezer_fallback=True,
+            )
+            self.assertEqual(stats["fetched"], 1)
+            self.assertTrue(store.has_source(track, "apple_preview"))
+            # (feat. Guest) stripped from iTunes query term
+            self.assertNotIn("feat.", seen_urls[0].lower())
+
+            # Miss caching: a second track with no match records a fresh miss and is skipped on rerun
+            miss_track = _track("p2", name="Missing", artist="Nobody")
+            def always_empty(url, headers):
+                return 200, json.dumps({"results": [], "data": []})
+            stats1 = fetch_previews(
+                [miss_track], store, http_get=always_empty, sleep=lambda _s: None,
+                today="2026-12-23", deezer_fallback=True,
+            )
+            self.assertEqual(stats1["misses_recorded"], 1)
+            self.assertTrue(store.miss_active(miss_track, "apple_preview", "2026-12-23"))
+            stats2 = fetch_previews(
+                [miss_track], store, http_get=always_empty, sleep=lambda _s: None,
+                today="2026-12-24", deezer_fallback=True,
+            )
+            self.assertEqual(stats2["cached"], 1)
+            self.assertEqual(stats2["no_match"], 0)
+
 
 class IncrementalSaveTests(unittest.TestCase):
     def test_cli_fetch_features_saves_on_mid_run_error(self):
