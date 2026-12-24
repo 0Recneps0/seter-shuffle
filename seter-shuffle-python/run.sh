@@ -58,7 +58,7 @@
 #   ./run.sh daily-status           read-only daily health report: plist,
 #                                   loaded job, last run, AI state,
 #                                   newest manifest; changes nothing
-#   ./run.sh options-page [port]    the Options page: the same 19
+#   ./run.sh options-page [port]    the Options page: the same 25
 #                                   settings as the terminal Options
 #                                   submenu, as an HTML page with
 #                                   real buttons, toggles, dropdowns
@@ -2112,7 +2112,7 @@ fi
 # ---- end sync-status ----------------------------------------------------
 
 # ---- options page plumbing (exp-2026-12-04) ---------------------------
-# The Options page is the same 19 settings as the terminal Options
+# The Options page is the same 25 settings as the terminal Options
 # submenu, as an HTML page with real buttons, toggles, dropdowns
 # and number inputs, served on 127.0.0.1 only by
 # seter_shuffle/options_page.py (standard library only, no

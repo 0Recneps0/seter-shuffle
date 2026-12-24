@@ -49,6 +49,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_SH = ROOT / "run.sh"
@@ -717,10 +718,17 @@ class OptionsPageServerTests(_ServerCase):
         )
 
     def test_api_playlists_unavailable_without_music(self):
-        # No fixture and no osascript on this system: the page
-        # must say so instead of failing, and the settings
-        # endpoints still work.
-        status, body = self._get("/api/playlists")
+        # No fixture and simulated missing osascript (so the test is
+        # deterministic on macOS with Music.app installed too): the page
+        # must say so instead of failing, and the settings endpoints
+        # still work.
+        os.environ.pop("SETER_MENU_LIST_FILE", None)
+        with mock.patch.object(
+            _page.subprocess,
+            "run",
+            side_effect=FileNotFoundError("osascript"),
+        ):
+            status, body = self._get("/api/playlists")
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertIs(data["available"], False)
@@ -728,6 +736,47 @@ class OptionsPageServerTests(_ServerCase):
         status, body = self._get("/api/settings")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
+
+    def test_api_post_rejects_foreign_host_and_origin(self):
+        port = self.server.server_address[1]
+
+        def post_with(path: str, payload: dict, headers: dict) -> tuple[int, dict]:
+            req_headers = {"Content-Type": "application/json", **headers}
+            req = urllib.request.Request(
+                self.base + path,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=req_headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        # Allowed same-origin loopback Origin headers.
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            status, data = post_with(
+                "/api/action",
+                {"action": "nope"},
+                {"Host": host, "Origin": f"http://{host}"},
+            )
+            self.assertEqual(status, 422, host)
+            self.assertIn("unknown action", data["error"])
+
+        # Foreign Host, foreign/null/wrong-port Origin, and cross-site fetch.
+        bad_cases = [
+            ("/api/settings", {"Host": f"evil.example:{port}"}, "forbidden host"),
+            ("/api/settings", {"Origin": "https://evil.example"}, "forbidden origin"),
+            ("/api/settings", {"Origin": f"http://127.0.0.1:{port + 1}"}, "forbidden origin"),
+            ("/api/settings", {"Origin": "null"}, "forbidden origin"),
+            ("/api/action", {"Sec-Fetch-Site": "cross-site"}, "cross-site request blocked"),
+            ("/api/action", {"Origin": "http://evil.example"}, "forbidden origin"),
+        ]
+        for path, hdrs, expected_err in bad_cases:
+            status, data = post_with(path, {"action": "audit", "key": "ai", "value": True}, hdrs)
+            self.assertEqual(status, 403, f"{path} {hdrs}")
+            self.assertEqual(data["error"], expected_err)
 
     def test_api_rejects_bad_requests(self):
         status, data = self._post("/api/settings", {"key": "nonsense", "value": 1})

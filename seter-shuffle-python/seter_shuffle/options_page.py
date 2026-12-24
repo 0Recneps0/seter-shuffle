@@ -1,4 +1,4 @@
-"""Options page for SeTeR Shuffle: the same 19 settings as the
+"""Options page for SeTeR Shuffle: the same 25 settings as the
 terminal Options submenu, as an HTML page with real buttons,
 toggles, dropdowns and number inputs.
 
@@ -34,6 +34,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -659,6 +660,64 @@ def list_playlists() -> dict:
     return {"ok": True, "available": True, "playlists": names}
 
 
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _parse_host_header(raw: str) -> str | None:
+    """Return normalized hostname from an HTTP Host header, or None if invalid."""
+    value = raw.strip()
+    if not value:
+        return None
+    if value.startswith("["):
+        end = value.find("]")
+        if end == -1:
+            return None
+        rest = value[end + 1 :]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return None
+        return value[1:end].lower()
+    if value.count(":") > 1:
+        return None
+    if ":" in value:
+        host, port = value.rsplit(":", 1)
+        if not port.isdigit():
+            return None
+        return host.lower()
+    return value.lower()
+
+
+def _check_local_post_origin(headers, server_port: int) -> str | None:
+    """Reject cross-site POSTs and DNS-rebinding Host headers.
+
+    Returns an error message string if rejected, or None when allowed.
+    """
+    host_header = headers.get("Host")
+    if host_header is not None:
+        hostname = _parse_host_header(host_header)
+        if hostname not in _LOCAL_HOSTS:
+            return "forbidden host"
+    sec_fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        return "cross-site request blocked"
+    origin = headers.get("Origin")
+    if origin is not None:
+        origin_clean = origin.strip()
+        if not origin_clean or origin_clean.lower() == "null":
+            return "forbidden origin"
+        parsed = urllib.parse.urlsplit(origin_clean)
+        if parsed.scheme not in ("http", "https"):
+            return "forbidden origin"
+        origin_host = (parsed.hostname or "").lower()
+        if origin_host not in _LOCAL_HOSTS:
+            return "forbidden origin"
+        origin_port = parsed.port
+        if origin_port is None:
+            origin_port = 443 if parsed.scheme == "https" else 80
+        if origin_port != server_port:
+            return "forbidden origin"
+    return None
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -700,6 +759,10 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path not in ("/api/settings", "/api/action"):
             self._send_json({"ok": False, "error": "not found"}, status=404)
+            return
+        reason = _check_local_post_origin(self.headers, self.server.server_address[1])
+        if reason is not None:
+            self._send_json({"ok": False, "error": reason}, status=403)
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)

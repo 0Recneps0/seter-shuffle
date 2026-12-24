@@ -1,4 +1,4 @@
-"""Single source of truth for SeTeR Shuffle's 19 persisted options.
+"""Single source of truth for SeTeR Shuffle's 25 persisted options.
 
 Centralizes schema metadata, env-var names, validation, atomic file
 writes, env-override locking, and JSON serialization for both the
@@ -25,7 +25,7 @@ from typing import Any, Mapping
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
 
-# Presentation + authority schema for all 19 settings.
+# Presentation + authority schema for all 25 settings.
 SETTINGS_SCHEMA: tuple[dict[str, Any], ...] = (
     {
         "key": "ai",
