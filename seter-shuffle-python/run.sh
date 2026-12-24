@@ -2747,7 +2747,7 @@ menu_options_set_value() {
   local prompt="$1" lo="$2" hi="$3" name="$4" marker="$5" env_name="$6" validator="$7" setter="$8" unit="${9:-}"
   local new_val valid_rc
   if [ -n "${!marker:-}" ]; then
-    printf '%s is set by %s=%s in the environment; unset it to use the menu setting.\n' "$name" "$env_name" "${!env_name:-}"
+    printf '%s is set by %s=%s in the environment; unset it to use the menu setting.\n  Next: run `unset %s` and reopen the menu.\n' "$name" "$env_name" "${!env_name:-}" "$env_name"
     return 0
   fi
   printf '%s' "$prompt"
@@ -2765,9 +2765,9 @@ menu_options_set_value() {
       printf 'could not save %s; unchanged.\n' "$name"
     fi
   elif [ "$valid_rc" -eq 2 ]; then
-    printf 'not a number %s-%s; %s unchanged.\n' "$lo" "$hi" "$name"
+    printf 'not a number %s-%s; %s unchanged. Enter digits only (or 0 to go back).\n' "$lo" "$hi" "$name"
   else
-    printf '%s must be %s-%s; %s unchanged.\n' "$name" "$lo" "$hi" "$name"
+    printf '%s must be %s-%s; %s unchanged. Enter a value in range (or r to reset to default).\n' "$name" "$lo" "$hi" "$name"
   fi
   return 0
 }
@@ -2788,7 +2788,38 @@ menu_options() {
   local skip_recent_note overviews_note
   local red_size_note red_max_note red_cool_note red_stale_note
   local feat_note dedupe_note
+  local filter_query="" reset_num rendered_tui
   while true; do
+    rendered_tui=0
+    if [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] && [ -f "$ROOT/seter_shuffle/terminal_ui.py" ]; then
+      if (
+        _m=""
+        for _m in $(compgen -v OPTIONS_ || true); do
+          case "$_m" in
+            OPTIONS_*_ENV_SET)
+              if [ -n "${!_m:-}" ]; then export "$_m"; fi
+              ;;
+          esac
+        done
+        export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+        if [ -t 1 ]; then
+          if [ -n "$filter_query" ]; then
+            exec "$PY" -m seter_shuffle.terminal_ui options --color --filter "$filter_query"
+          else
+            exec "$PY" -m seter_shuffle.terminal_ui options --color
+          fi
+        else
+          if [ -n "$filter_query" ]; then
+            exec "$PY" -m seter_shuffle.terminal_ui options --filter "$filter_query"
+          else
+            exec "$PY" -m seter_shuffle.terminal_ui options
+          fi
+        fi
+      ); then
+        rendered_tui=1
+      fi
+    fi
+    if [ "$rendered_tui" -eq 0 ]; then
     if options_ai_on; then ai_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else ai_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_overviews_on; then overviews_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else overviews_state="${C_DIM:-}OFF${C_RESET:-}"; fi
     if options_split_collabs_on; then split_state="${C_BOLD_GREEN:-}ON${C_RESET:-}"; else split_state="${C_DIM:-}OFF${C_RESET:-}"; fi
@@ -2909,7 +2940,9 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  23) Toggle post-daily sync bar${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  24) Toggle daily job self-heal${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  25) Set sync bar timeout (60-7200 seconds)${C_RESET:-}"
+    printf '%s\n' "${C_DIM:-}  f <word> filter · a show all · r <#> reset default${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
+    fi
     printf 'Choice: '
     read -r choice || return 0
     case "$choice" in
@@ -3097,11 +3130,63 @@ menu_options() {
       25)
         menu_options_set_value 'Sync bar timeout (60-7200 seconds): ' 60 7200 'Sync bar timeout' OPTIONS_SYNC_TIMEOUT_ENV_SET SETER_SYNC_TIMEOUT_SECONDS options_validate_number options_set_sync_timeout_seconds seconds
         ;;
+      f|F)
+        printf 'Filter keyword (blank to show all): '
+        read -r filter_query || return 0
+        filter_query="$(printf '%s' "$filter_query" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        ;;
+      f\ *|F\ *)
+        filter_query="$(printf '%s' "${choice#? }" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        ;;
+      /*)
+        filter_query="$(printf '%s' "${choice#/}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        ;;
+      a|A|all|ALL)
+        filter_query=""
+        ;;
+      r|R|r\ *|R\ *)
+        if [ "$choice" = "r" ] || [ "$choice" = "R" ]; then
+          printf 'Reset which option to default (1-25, blank to cancel): '
+          read -r reset_num || return 0
+        else
+          reset_num="${choice#? }"
+        fi
+        reset_num="$(printf '%s' "$reset_num" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        case "$reset_num" in
+          '') ;;
+          1) if options_ai_env_set; then echo "AI tagging is set by SETER_AI=$SETER_AI in the environment; unset it to use the menu setting."; else options_set_ai off && echo "Reset AI tagging to default (OFF)."; fi ;;
+          2) if [ -n "${OPTIONS_AI_BLEND_ENV_SET:-}" ]; then echo "AI blend is set by SETER_AI_BLEND=$SETER_AI_BLEND in the environment; unset it to use the menu setting."; else options_set_ai_blend 0.6 && echo "Reset AI blend to default (0.6)."; fi ;;
+          3) if [ -n "${OPTIONS_AI_MOOD_COST_ENV_SET:-}" ]; then echo "AI mood cost is set by SETER_AI_MOOD_COST=$SETER_AI_MOOD_COST in the environment; unset it to use the menu setting."; else options_set_ai_mood_cost 4 && echo "Reset AI mood cost to default (4)."; fi ;;
+          4) if [ -n "${OPTIONS_FLOW_SIZE_ENV_SET:-}" ]; then echo "Flow size is set by SETER_FLOW_SIZE=$SETER_FLOW_SIZE in the environment; unset it to use the menu setting."; else options_set_flow_size 50 && echo "Reset Flow size to default (50 songs)."; fi ;;
+          5) if [ -n "${OPTIONS_FLOW_POOL_MAX_ENV_SET:-}" ]; then echo "Flow pool is set by SETER_FLOW_POOL_MAX=$SETER_FLOW_POOL_MAX in the environment; unset it to use the menu setting."; else options_set_flow_pool_max 400 && echo "Reset Flow pool to default (400 songs)."; fi ;;
+          6) if [ -n "${OPTIONS_FLOW_SOURCE_ENV_SET:-}" ]; then echo "Flow source is set by SETER_FLOW_SOURCE=$SETER_FLOW_SOURCE in the environment; unset it to use the menu setting."; else options_set_flow_source library && echo "Reset Flow source to default (Whole library)."; fi ;;
+          7) if [ -n "${OPTIONS_FLOW_TARGET_ENV_SET:-}" ]; then echo "Flow target is set by SETER_FLOW_TARGET=$SETER_FLOW_TARGET in the environment; unset it to use the menu setting."; else options_set_flow_target 'SeTeR Flow' && echo "Reset Flow target to default (SeTeR Flow)."; fi ;;
+          8) if [ -n "${OPTIONS_ARTIST_SPACING_ENV_SET:-}" ]; then echo "Artist spacing is set by SETER_ARTIST_SPACING=$SETER_ARTIST_SPACING in the environment; unset it to use the menu setting."; else options_set_artist_spacing 2 && echo "Reset Artist spacing to default (2)."; fi ;;
+          9) if [ -n "${OPTIONS_SPLIT_ENV_SET:-}" ]; then echo "Split collabs is set by SETER_SPLIT_COLLABS=$SETER_SPLIT_COLLABS in the environment; unset it to use the menu setting."; else options_set_split_collabs off && echo "Reset Split collabs to default (OFF)."; fi ;;
+          10) if [ -n "${OPTIONS_FEATURING_ENV_SET:-}" ]; then echo "\"Feat.\" counts as same artist is set by SETER_FEATURING_SAME_ARTIST=$SETER_FEATURING_SAME_ARTIST in the environment; unset it to use the menu setting."; else options_set_featuring 1 && echo 'Reset "Feat." counts as same artist to default (ON).'; fi ;;
+          11) if [ -n "${OPTIONS_REDISCOVER_SIZE_ENV_SET:-}" ]; then echo "Rediscover size is set by SETER_REDISCOVER_SIZE=$SETER_REDISCOVER_SIZE in the environment; unset it to use the menu setting."; else options_set_rediscover_size 30 && echo "Reset Rediscover size to default (30 songs)."; fi ;;
+          12) if [ -n "${OPTIONS_REDISCOVER_MAX_PER_ARTIST_ENV_SET:-}" ]; then echo "Max per artist is set by SETER_REDISCOVER_MAX_PER_ARTIST=$SETER_REDISCOVER_MAX_PER_ARTIST in the environment; unset it to use the menu setting."; else options_set_rediscover_max_per_artist 3 && echo "Reset Max per artist to default (3)."; fi ;;
+          13) if [ -n "${OPTIONS_REDISCOVER_COOLDOWN_DAYS_ENV_SET:-}" ]; then echo "Rediscover cooldown is set by SETER_REDISCOVER_COOLDOWN_DAYS=$SETER_REDISCOVER_COOLDOWN_DAYS in the environment; unset it to use the menu setting."; else options_set_rediscover_cooldown_days 14 && echo "Reset Rediscover cooldown to default (14 days)."; fi ;;
+          14) if [ -n "${OPTIONS_REDISCOVER_STALE_DAYS_ENV_SET:-}" ]; then echo "Stale after is set by SETER_REDISCOVER_STALE_DAYS=$SETER_REDISCOVER_STALE_DAYS in the environment; unset it to use the menu setting."; else options_set_rediscover_stale_days 60 && echo "Reset Stale after to default (60 days)."; fi ;;
+          15) if [ -n "${SETER_PROBE_MAX_AGE_HOURS:-}" ]; then echo "Probe max age is set by SETER_PROBE_MAX_AGE_HOURS=$SETER_PROBE_MAX_AGE_HOURS in the environment; unset it to use the menu setting."; else options_write_probe_max_age 0 && echo "Reset Probe max age to default (0 hours)."; fi ;;
+          16) if [ -n "${OPTIONS_DEDUPE_ENV_SET:-}" ]; then echo "Dedupe match is set by SETER_DEDUPE_MATCH=$SETER_DEDUPE_MATCH in the environment; unset it to use the menu setting."; else options_set_dedupe_match song && echo "Reset Dedupe match to default (song)."; fi ;;
+          17) if [ -n "${OPTIONS_FLOW_SHAPE_ENV_SET:-}" ]; then echo "Flow shape is set by SETER_FLOW_SHAPE=$SETER_FLOW_SHAPE in the environment; unset it to use the menu setting."; else options_set_flow_shape arc && echo "Reset Flow shape to default (arc)."; fi ;;
+          18) if [ -n "${OPTIONS_FLOW_SKIP_RECENT_DAYS_ENV_SET:-}" ]; then echo "Flow skip recent is set by SETER_FLOW_SKIP_RECENT_DAYS=$SETER_FLOW_SKIP_RECENT_DAYS in the environment; unset it to use the menu setting."; else options_set_flow_skip_recent_days 0 && echo "Reset Flow skip recent to default (0 days)."; fi ;;
+          19) if options_overviews_env_set; then echo "Song overviews are set by SETER_AI_OVERVIEWS=$SETER_AI_OVERVIEWS in the environment; unset it to use the menu setting."; else options_set_overviews on && echo "Reset Song overviews to default (ON)."; fi ;;
+          20) if [ -n "${OPTIONS_AI_BATCH_SIZE_ENV_SET:-}" ]; then echo "AI batch size is set by SETER_AI_BATCH_SIZE=$SETER_AI_BATCH_SIZE in the environment; unset it to use the menu setting."; else options_set_ai_batch_size 20 && echo "Reset AI batch size to default (20 songs)."; fi ;;
+          21) if [ -n "${OPTIONS_SHUFFLE_SIZE_ENV_SET:-}" ]; then echo "Shuffle size is set by SETER_SHUFFLE_SIZE=$SETER_SHUFFLE_SIZE in the environment; unset it to use the menu setting."; else options_set_shuffle_size 0 && echo "Reset Shuffle size to default (0 songs)."; fi ;;
+          22) if [ -n "${OPTIONS_REDISCOVER_MAX_ENV_SET:-}" ]; then echo "Rediscover max is set by SETER_REDISCOVER_MAX=$SETER_REDISCOVER_MAX in the environment; unset it to use the menu setting."; else options_set_rediscover_max 500 && echo "Reset Rediscover max to default (500 songs)."; fi ;;
+          23) if [ -n "${OPTIONS_NO_SYNC_BAR_ENV_SET:-}" ]; then echo "Post-daily sync bar is set by SETER_NO_SYNC_BAR=$SETER_NO_SYNC_BAR in the environment; unset it to use the menu setting."; else options_set_sync_bar on && echo "Reset Post-daily sync bar to default (ON)."; fi ;;
+          24) if [ -n "${OPTIONS_NO_DAILY_SELFHEAL_ENV_SET:-}" ]; then echo "Daily job self-heal is set by SETER_NO_DAILY_SELFHEAL=$SETER_NO_DAILY_SELFHEAL in the environment; unset it to use the menu setting."; else options_set_selfheal on && echo "Reset Daily job self-heal to default (ON)."; fi ;;
+          25) if [ -n "${OPTIONS_SYNC_TIMEOUT_ENV_SET:-}" ]; then echo "Sync bar timeout is set by SETER_SYNC_TIMEOUT_SECONDS=$SETER_SYNC_TIMEOUT_SECONDS in the environment; unset it to use the menu setting."; else options_set_sync_timeout_seconds 900 && echo "Reset Sync bar timeout to default (900 seconds)."; fi ;;
+          *) echo "invalid option number: $reset_num (try r 1-25 to reset a setting, or f <word> to filter)" ;;
+        esac
+        ;;
       0|q|quit)
         return 0
         ;;
       *)
-        echo "unknown choice: $choice"
+        echo "unknown choice: $choice (try 1-25 to edit, f <word> to filter, r <#> to reset, a to show all, or 0 to go back)"
         ;;
     esac
   done
@@ -3125,9 +3210,23 @@ menu_options() {
 # mapping, never borrows another target's mapping, and never
 # overrides a refusal. Playlist names may contain spaces; size is
 # the documented 100/250/500/1000/all choice, blank for all.
+print_menu_status_header() {
+  if [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] && [ -f "$ROOT/seter_shuffle/terminal_ui.py" ]; then
+    (
+      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+      if [ -t 1 ]; then
+        exec "$PY" -m seter_shuffle.terminal_ui header --color --state-dir "${STATE:-}" --ai-dir "$(options_dir)" --root "$ROOT"
+      else
+        exec "$PY" -m seter_shuffle.terminal_ui header --state-dir "${STATE:-}" --ai-dir "$(options_dir)" --root "$ROOT"
+      fi
+    ) || true
+  fi
+}
+
 if [ "$CMD" = "menu" ]; then
   while true; do
     print_banner
+    print_menu_status_header
     printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
       "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
