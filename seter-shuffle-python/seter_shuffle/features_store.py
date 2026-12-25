@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
@@ -738,9 +739,38 @@ class FeatureStore:
 _FEAT = re.compile(r"[\(\[]\s*(feat\.?|featuring|with)\b[^)\]]*[\)\]]", re.I)
 
 
-def normalize_name(text: str) -> str:
+def prioritize_tracks(tracks: Sequence[Track]) -> list[Track]:
+    """Deduplicate by persistent_id and order for high-impact fetching.
+
+    Flow-eligible (enabled and not disliked) tracks go first, then
+    favorited tracks, then highest play count, preserving input order
+    on ties.
+    """
+    unique: list[tuple[int, Track]] = []
+    seen: set[str] = set()
+    for index, track in enumerate(tracks):
+        if track.persistent_id in seen:
+            continue
+        seen.add(track.persistent_id)
+        unique.append((index, track))
+    return [
+        track
+        for _index, track in sorted(
+            unique,
+            key=lambda item: (
+                not (item[1].enabled and not item[1].disliked),
+                not item[1].favorited,
+                -item[1].played_count,
+                item[0],
+            ),
+        )
+    ]
+
+
+@lru_cache(maxsize=4096)
+def _normalize_name_cached(text: str) -> str:
     folded = (
-        unicodedata.normalize("NFKD", text or "")
+        unicodedata.normalize("NFKD", text)
         .encode("ascii", "ignore")
         .decode("ascii")
         .lower()
@@ -748,6 +778,10 @@ def normalize_name(text: str) -> str:
     folded = _FEAT.sub(" ", folded)
     folded = re.sub(r"[^a-z0-9]+", " ", folded)
     return " ".join(folded.split())
+
+
+def normalize_name(text: str) -> str:
+    return _normalize_name_cached(text or "")
 
 
 def load_spotify_cache(path: str | Path) -> dict[tuple[str, str], str]:
@@ -782,8 +816,21 @@ def load_spotify_cache(path: str | Path) -> dict[tuple[str, str], str]:
     return out
 
 
+def _build_spotify_title_index(
+    mapping: Mapping[tuple[str, str], str],
+) -> dict[str, list[tuple[frozenset[str], str]]]:
+    """Index Spotify cache entries by normalized title for fast fallback."""
+    index: dict[str, list[tuple[frozenset[str], str]]] = {}
+    for (title, artist), sid in mapping.items():
+        index.setdefault(title, []).append((frozenset(artist.split()), sid))
+    return index
+
+
 def spotify_id_for(
-    track: Track, mapping: Mapping[tuple[str, str], str]
+    track: Track,
+    mapping: Mapping[tuple[str, str], str],
+    *,
+    _title_index: Mapping[str, Sequence[tuple[frozenset[str], str]]] | None = None,
 ) -> str | None:
     """Exact normalized title+artist match, else a unique-title match
     whose artist shares a token with the track artist (spellings
@@ -796,10 +843,16 @@ def spotify_id_for(
     if (title, artist) in mapping:
         return mapping[(title, artist)]
     artist_tokens = set(artist.split()) - {"the", "feat", "featuring"}
-    ids = {
-        sid for (t, a), sid in mapping.items()
-        if t == title and artist_tokens & set(a.split())
-    }
+    if _title_index is not None:
+        ids = {
+            sid for a_tokens, sid in _title_index.get(title, ())
+            if artist_tokens & a_tokens
+        }
+    else:
+        ids = {
+            sid for (t, a), sid in mapping.items()
+            if t == title and artist_tokens & set(a.split())
+        }
     return ids.pop() if len(ids) == 1 else None
 
 

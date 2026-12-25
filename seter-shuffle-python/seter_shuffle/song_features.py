@@ -146,6 +146,7 @@ from .features_store import (
     HttpGet,
     HttpGetBytes,
     SourceFeature,
+    _build_spotify_title_index,
     _clamp,
     _num,
     _today,
@@ -154,6 +155,7 @@ from .features_store import (
     fuse_sources,
     load_spotify_cache,
     normalize_name,
+    prioritize_tracks,
     spotify_id_for,
     strict_itunes_match,
 )
@@ -204,6 +206,7 @@ __all__ = [
     "load_spotify_cache",
     "normalize_name",
     "preview_energy_from_metrics",
+    "prioritize_tracks",
     "profile_scalar_energy",
     "spotify_id_for",
     "strict_itunes_match",
@@ -227,25 +230,24 @@ def fetch_reccobeats(
 ) -> dict[str, int]:
     """Batch-fetch ReccoBeats features for tracks with a Spotify match.
 
-    Skips songs already cached (unless refresh), songs with no
-    Spotify match, and songs ReccoBeats does not know (empty content
-    list, counted failed, retried next run). Never raises per song.
+    Flow-eligible, favorited, and most-played songs go first so capped
+    runs maximize Flow impact. Skips songs already cached (unless
+    refresh), songs with no Spotify match, and songs ReccoBeats does
+    not know (empty content list, counted failed, retried next run).
+    Never raises per song.
     """
     get = http_get or default_http_get
     doze = sleep or time.sleep
     stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
              "no_match": 0, "skipped": 0}
+    title_index = _build_spotify_title_index(spotify_map) if spotify_map else None
     pending: list[tuple[Track, str]] = []
-    seen: set[str] = set()
-    for track in tracks:
-        if track.persistent_id in seen:
-            continue
-        seen.add(track.persistent_id)
+    for track in prioritize_tracks(tracks):
         stats["checked"] += 1
         if not refresh and store.has_source(track, "reccobeats"):
             stats["cached"] += 1
             continue
-        spotify_id = spotify_id_for(track, spotify_map)
+        spotify_id = spotify_id_for(track, spotify_map, _title_index=title_index)
         if spotify_id is None:
             stats["no_match"] += 1
             continue
@@ -256,7 +258,8 @@ def fetch_reccobeats(
     if log is not None:
         log(
             f"reccobeats: {len(pending)} songs to fetch "
-            f"({stats['cached']} cached, {stats['no_match']} no Spotify match)"
+            f"({stats['cached']} cached, {stats['no_match']} no Spotify match; "
+            "Flow-eligible/favorites/most-played first)"
         )
     for i in range(0, len(pending), _RECCO_BATCH):
         batch = pending[i : i + _RECCO_BATCH]
@@ -330,13 +333,15 @@ def fetch_previews(
     One iTunes Search call per song at about 20/min, so this is the
     slow source: --limit caps attempted songs (not just successes,
     so a run of misses cannot turn a small cap into a marathon)
-    for chunked backfills. Strips `(feat. ...)` from the search query
-    (strict matching still checks the full track title). Fresh
-    recorded misses are skipped unless refresh; real misses are
-    recorded for 90 days (never network/API errors). Stops after 3
-    consecutive search/HTTP failures so an offline or rate-limited
-    run fails fast instead of hammering iTunes.
-    Never raises per song.
+    for chunked backfills. Flow-eligible, favorited, and most-played
+    songs go first so capped runs deliver the highest Flow impact. Strips `(feat. ...)`
+    from the search query (strict matching still checks the full
+    track title). Cached hits and fresh recorded 90-day misses are
+    skipped in a single pass before any query is built (unless
+    refresh); real misses are recorded for 90 days (never
+    network/API errors). Stops after 3 consecutive search/HTTP
+    failures so an offline or rate-limited run fails fast instead of
+    hammering iTunes. Never raises per song.
     """
     get = http_get or default_http_get
     get_bytes = http_get_bytes or default_http_get_bytes
@@ -344,48 +349,9 @@ def fetch_previews(
     checked_on = _today(today)
     stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
              "no_match": 0, "skipped": 0, "misses_recorded": 0}
-    seen: set[str] = set()
-    unique_tracks: list[Track] = []
-    for track in tracks:
-        if track.persistent_id in seen:
-            continue
-        seen.add(track.persistent_id)
-        unique_tracks.append(track)
-    eligible_to_try = sum(
-        1
-        for t in unique_tracks
-        if t.artist.strip()
-        and t.name.strip()
-        and (
-            refresh
-            or (
-                not store.has_source(t, "apple_preview")
-                and not store.miss_active(t, "apple_preview", checked_on)
-            )
-        )
-    )
-    to_try = (
-        min(eligible_to_try, limit)
-        if limit is not None
-        else eligible_to_try
-    )
-    if log is not None:
-        cached_now = sum(
-            1
-            for t in unique_tracks
-            if store.has_source(t, "apple_preview")
-            or store.miss_active(t, "apple_preview", checked_on)
-        )
-        eta_min = max(1, round(to_try * _ITUNES_DELAY / 60)) if to_try else 0
-        eta_note = f"~{eta_min} min at ~20/min; " if to_try else ""
-        log(
-            f"apple preview: {to_try} songs to check "
-            f"({eta_note}{cached_now} already cached or fresh miss)"
-        )
-    attempted = 0
-    failures_in_a_row = 0
-    first = True
-    for position, track in enumerate(unique_tracks):
+    ordered = prioritize_tracks(tracks)
+    pending: list[Track] = []
+    for track in ordered:
         stats["checked"] += 1
         if not track.artist.strip() or not track.name.strip():
             stats["skipped"] += 1
@@ -396,9 +362,24 @@ def fetch_previews(
         ):
             stats["cached"] += 1
             continue
-        if limit is not None and attempted >= limit:
+        if limit is not None and len(pending) >= limit:
             stats["skipped"] += 1
             continue
+        pending.append(track)
+    to_try = len(pending)
+    if log is not None:
+        cached_now = stats["cached"]
+        eta_min = max(1, round(to_try * _ITUNES_DELAY / 60)) if to_try else 0
+        eta_note = f"~{eta_min} min at ~20/min; " if to_try else ""
+        log(
+            f"apple preview: {to_try} songs to check "
+            f"({eta_note}{cached_now} already cached or fresh miss; "
+            "Flow-eligible/favorites/most-played first)"
+        )
+    attempted = 0
+    failures_in_a_row = 0
+    first = True
+    for position, track in enumerate(pending):
         attempted += 1
         if not first:
             doze(_ITUNES_DELAY)
@@ -432,9 +413,8 @@ def fetch_previews(
             stats["failed"] += 1
             failures_in_a_row += 1
             if failures_in_a_row >= 3:
-                remaining = len(unique_tracks) - position - 1
+                remaining = len(pending) - position - 1
                 stats["skipped"] += remaining
-                stats["checked"] += remaining
                 if log is not None:
                     log("preview fetch stopped after 3 failures in a row")
                 break

@@ -11,6 +11,7 @@ import re
 import time
 import unicodedata
 import urllib.parse
+from functools import lru_cache
 from typing import Callable, Mapping, Sequence
 
 from .features_store import (
@@ -26,6 +27,7 @@ from .features_store import (
     _today,
     default_http_get,
     normalize_name,
+    prioritize_tracks,
 )
 from .tracks import Track
 
@@ -45,6 +47,12 @@ class LookupFailed(Exception):
     """Network, quota or server trouble: NOT a miss, never cached."""
 
 
+@lru_cache(maxsize=4096)
+def _deezer_norm_cached(value: str) -> str:
+    folded = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(folded.split())
+
+
 def _deezer_norm(value: object) -> str | None:
     """Casefolded, whitespace-collapsed text, or None for non-strings.
 
@@ -54,15 +62,18 @@ def _deezer_norm(value: object) -> str | None:
     """
     if not isinstance(value, str):
         return None
-    folded = unicodedata.normalize("NFKC", value).casefold()
-    return " ".join(folded.split())
+    return _deezer_norm_cached(value)
+
+
+@lru_cache(maxsize=4096)
+def _deezer_title_cached(value: str) -> str:
+    return " ".join(_DEEZER_FEAT.sub("", _deezer_norm_cached(value)).split())
 
 
 def _deezer_title(value: object) -> str | None:
-    normalized = _deezer_norm(value)
-    if normalized is None:
+    if not isinstance(value, str):
         return None
-    return " ".join(_DEEZER_FEAT.sub("", normalized).split())
+    return _deezer_title_cached(value)
 
 
 def _deezer_artist_matches(mine: str, theirs: object) -> bool:
@@ -435,14 +446,15 @@ def fetch_deezer(
 ) -> dict[str, int]:
     """Fetch Deezer bpm/gain panel data, explicit command only.
 
-    Favorites and most-played songs go first, so a --limit chunk
-    covers the songs Flow actually reaches. The limit caps
-    attempted lookups (not just successes). Cached hits and fresh
-    recorded misses are skipped unless refresh. A real miss (no
-    strict match, ambiguous candidates, or bpm+gain both null) is
-    recorded with a retry date; a LookupFailed is never recorded
-    and three failures in a row stop the run. Nothing here votes
-    on energy: see the module docstring.
+    Flow-eligible, favorited, and most-played songs go first, so a
+    --limit chunk covers the songs Flow actually reaches. The limit
+    caps attempted lookups (not just successes). Cached hits and
+    fresh recorded misses are skipped in a single pass before any
+    query is built unless refresh. A real miss (no strict match,
+    ambiguous candidates, or bpm+gain both null) is recorded with a
+    retry date; a LookupFailed is never recorded and three failures
+    in a row stop the run. Nothing here votes on energy: see the
+    module docstring.
     """
     get = http_get or default_http_get
     doze = sleep or time.sleep
@@ -450,47 +462,9 @@ def fetch_deezer(
     stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
              "no_match": 0, "skipped": 0, "ambiguous": 0,
              "misses_recorded": 0}
-    unique: list[tuple[int, Track]] = []
-    seen: set[str] = set()
-    for index, track in enumerate(tracks):
-        if track.persistent_id in seen:
-            continue
-        seen.add(track.persistent_id)
-        unique.append((index, track))
-    ordered = [
-        track for _index, track in sorted(
-            unique,
-            key=lambda item: (
-                not item[1].favorited, -item[1].played_count, item[0]
-            ),
-        )
-    ]
-    eligible_to_try = sum(
-        1
-        for t in ordered
-        if t.artist.strip()
-        and t.name.strip()
-        and (
-            refresh
-            or (
-                not store.has_source(t, "deezer")
-                and not store.miss_active(t, "deezer", checked_on)
-            )
-        )
-    )
-    to_try = (
-        min(eligible_to_try, limit)
-        if limit is not None
-        else eligible_to_try
-    )
-    if log is not None:
-        log(
-            f"deezer: {to_try} songs to check "
-            "(panel-only, favorites/most-played first)"
-        )
-    attempted = 0
-    failures_in_a_row = 0
-    for position, track in enumerate(ordered):
+    ordered = prioritize_tracks(tracks)
+    pending: list[Track] = []
+    for track in ordered:
         stats["checked"] += 1
         if not track.artist.strip() or not track.name.strip():
             stats["skipped"] += 1
@@ -501,9 +475,19 @@ def fetch_deezer(
         ):
             stats["cached"] += 1
             continue
-        if limit is not None and attempted >= limit:
+        if limit is not None and len(pending) >= limit:
             stats["skipped"] += 1
             continue
+        pending.append(track)
+    to_try = len(pending)
+    if log is not None:
+        log(
+            f"deezer: {to_try} songs to check "
+            "(panel-only, Flow-eligible/favorites/most-played first)"
+        )
+    attempted = 0
+    failures_in_a_row = 0
+    for position, track in enumerate(pending):
         attempted += 1
         try:
             feature, reason = deezer_lookup(
@@ -518,8 +502,7 @@ def fetch_deezer(
                     f"{track.name}: {exc}"
                 )
             if failures_in_a_row >= 3:
-                stats["skipped"] += len(ordered) - position - 1
-                stats["checked"] += len(ordered) - position - 1
+                stats["skipped"] += len(pending) - position - 1
                 if log is not None:
                     log("deezer fetch stopped after 3 failures in a row")
                 break

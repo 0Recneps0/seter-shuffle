@@ -38,3 +38,21 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
 - **Verification:** `ruff check --select E9,F`, `bash -n` and `/bin/bash -n` (bash 3.2), and 191/191 affected tests passed under temporary fake `HOME` (`test_terminal_ui.py`, `test_menu_options.py`, `test_menu_full_options.py`, `test_options_module.py`, `test_options_parity.py`, `test_flow_playlists.py` sandboxed; `test_options_page.py` and `test_options_actions.py` with localhost allowed: 43/43).
 - **Next idea (`[efficiency]`):** Prioritize Flow-eligible/favorite/high-play songs in `fetch-features`, skip 90-day misses before building queries, and memoize artist/title normalization within a run.
+
+## 2026-12-25 — `[efficiency]` Flow-eligible fetch-features prioritization, single-pass miss skipping, Spotify title index, and normalization memoization
+
+- **Summary:**
+  - Added shared `prioritize_tracks()` in `features_store.py` (deduplicating by `persistent_id` and ordering Flow-eligible tracks first, then favorited, then highest `played_count`, then input order) and wired it into `fetch_reccobeats`, `fetch_previews`, and `fetch_deezer` so `--limit` runs deliver the highest Flow impact first.
+  - Collapsed redundant 2–3× full-library `has_source()` / `miss_active()` scans in `fetch_previews` and `fetch_deezer` into a single pass that skips cached hits and fresh 90-day misses before building any query or sleeping, and fixed 3-consecutive-failure circuit-breaker accounting so `stats["checked"]` is never double-counted.
+  - Added `_build_spotify_title_index()` for per-run indexed fallback lookups inside `spotify_id_for()` (called by `fetch_reccobeats`), replacing $O(N \times M)$ cache scans with $O(1)$ average title-bucket lookups while preserving exact unique-title / ambiguous-refusal behavior.
+  - Added bounded stdlib `functools.lru_cache(maxsize=4096)` memoization around `normalize_name()` (`features_store.py`), `_deezer_norm()`, and `_deezer_title()` (`features_deezer.py`), keeping non-string/unhashable inputs safe.
+  - Added 7 focused tests in `tests/test_fetch_efficiency.py`.
+  - Pushed to `experimental` (per `AGENTS.md` and the 2026-12-24 NotebookLM plan update; `main` untouched).
+- **Files changed:**
+  - `seter-shuffle-python/seter_shuffle/features_store.py`
+  - `seter-shuffle-python/seter_shuffle/features_deezer.py`
+  - `seter-shuffle-python/seter_shuffle/song_features.py`
+  - `seter-shuffle-python/tests/test_fetch_efficiency.py`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --select E9,F`, `bash -n` and `/bin/bash -n` passed; 139/139 targeted tests passed in 3.6s; full suite 1,147/1,147 passed under temporary fake `HOME` (1,133 in sandbox, plus 77/77 in `test_options_actions`, `test_options_page`, and `test_song_overviews` with localhost allowed).
+- **Next idea (`[feature]`):** Add read-only Source Disagreement Inspector (`data-quality --disagreements` + terminal menu entry) comparing ReccoBeats / preview / full-file / Deezer BPM & gain side-by-side for >25pt gaps.
