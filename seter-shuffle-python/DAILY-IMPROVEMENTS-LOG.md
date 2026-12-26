@@ -56,3 +56,21 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
 - **Verification:** `ruff check --select E9,F`, `bash -n` and `/bin/bash -n` passed; 139/139 targeted tests passed in 3.6s; full suite 1,147/1,147 passed under temporary fake `HOME` (1,133 in sandbox, plus 77/77 in `test_options_actions`, `test_options_page`, and `test_song_overviews` with localhost allowed).
 - **Next idea (`[feature]`):** Add read-only Source Disagreement Inspector (`data-quality --disagreements` + terminal menu entry) comparing ReccoBeats / preview / full-file / Deezer BPM & gain side-by-side for >25pt gaps.
+
+## 2026-12-26 — `[feature]` Read-only Source Disagreement Inspector (`data-quality --disagreements` + menu 14)
+
+- **Summary:**
+  - Added `sources_from_entry()` and strictly read-only `load_feature_entries_readonly()` in `features_store.py` (never calls `_quarantine()`, leaving corrupt `song-features.json` files untouched on disk) and reused `sources_from_entry()` in `FeatureStore.sources_for()`.
+  - Added `INSPECTOR_SOURCES`, `disagreement_inspector_report()`, and `format_disagreements()` in `song_data.py` to list every track whose voting sources diverge by `>25` energy points (uncapped, sorted by `-max_gap`, artist, title, ID) with ReccoBeats / Apple or Deezer preview / full local file / panel-only Deezer BPM & loudness/gain side-by-side in ANSI-safe Unicode box cards. Marks replaced previews (`replaced by local_file`), surfaces `slow-start` / `late-peak` / `snippet` / `deezer-preview` / `dur-unverified` notes and `TEMPO DISAGREE` / `LOUDNESS DIVERGE` flags, documents Deezer gain sign (`more negative = quieter`), counts non-`>25pt` panel-flagged songs separately, and ignores malformed metadata (`NaN`/`Inf`/string/bool BPM or duration) safely.
+  - Wired `--disagreements` into `cli.py data-quality` (plus `--out` JSON output, auto-color only on TTY without `NO_COLOR`), switched `_cmd_data_quality` to `load_feature_entries_readonly()` with explicit unreadable-cache warning, and wired `run.sh data-quality [--disagreements]` + main menu choice `14) Inspect source disagreements (>25pt)` (preserving `13) Song data quality report`, bash 3.2-safe).
+  - Added 7 focused unit/integration tests in `tests/test_disagreement_inspector.py`.
+  - Pushed to `experimental` (per `AGENTS.md` and the 2026-12-24 NotebookLM plan update; `main` untouched).
+- **Files changed:**
+  - `seter-shuffle-python/seter_shuffle/features_store.py`
+  - `seter-shuffle-python/seter_shuffle/song_data.py`
+  - `seter-shuffle-python/seter_shuffle/cli.py`
+  - `seter-shuffle-python/run.sh`
+  - `seter-shuffle-python/tests/test_disagreement_inspector.py`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --select E9,F`, `bash -n`, and `/bin/bash -n` (bash 3.2) passed; 130/130 targeted tests passed in 4.4s; full suite 1,154/1,154 passed under temporary fake `HOME` (1,140 in sandbox, plus 77/77 in `test_options_actions`, `test_options_page`, and `test_song_overviews` with localhost allowed). Note: running the full suite again flipped 6 repo `*.sh` modes to `100755`; restored all 6 to `100644` before committing.
+- **Next idea (`[reliability]`, time-sensitive before Jan 2027):** Graceful Deezer API sunset handling in `features_deezer.py` + CLI/terminal hint (handle `403`/`410`/permanent deprecation responses without polluting retry queues or misreporting healthy songs).

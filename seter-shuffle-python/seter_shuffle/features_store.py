@@ -569,6 +569,50 @@ def fuse_sources(sources: Sequence[SourceFeature]) -> FusedFeatures | None:
 # ---------------------------------------------------------------------------
 
 
+def sources_from_entry(entry: Mapping | None) -> list[SourceFeature]:
+    """Parse all valid SourceFeature records from one cache entry dict."""
+    if not isinstance(entry, Mapping):
+        return []
+    stored = entry.get("sources")
+    out: list[SourceFeature] = []
+    for source, data in (stored if isinstance(stored, Mapping) else {}).items():
+        if isinstance(data, Mapping):
+            parsed = SourceFeature.from_dict(str(source), data)
+            if parsed is not None:
+                out.append(parsed)
+    return out
+
+
+def load_feature_entries_readonly(
+    path: str | Path,
+) -> tuple[dict[str, dict], str]:
+    """Read song-features.json strictly read-only (never quarantines).
+
+    Returns `(entries, status)` where `status` is `"ok"`, `"missing"`,
+    or `"unreadable"`. Unlike `FeatureStore.load()`, a corrupt or
+    wrong-format file is left untouched on disk so read-only commands
+    and inspectors never rename or modify user cache files.
+    """
+    cache_path = Path(path)
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, "missing"
+    except (OSError, ValueError):
+        return {}, "unreadable"
+    entries = raw.get("entries") if isinstance(raw, dict) else None
+    if not isinstance(entries, dict) or raw.get("format") != CACHE_FORMAT:
+        return {}, "unreadable"
+    cleaned: dict[str, dict] = {}
+    for pid, entry in entries.items():
+        if isinstance(entry, dict) and (
+            isinstance(entry.get("sources"), dict)
+            or isinstance(entry.get("misses"), dict)
+        ):
+            cleaned[str(pid)] = entry
+    return cleaned, "ok"
+
+
 class FeatureStore:
     """JSON cache of per-source measured features, keyed by persistent ID.
 
@@ -609,15 +653,7 @@ class FeatureStore:
             pass
 
     def sources_for(self, track: Track) -> list[SourceFeature]:
-        entry = self.entries.get(track.persistent_id) or {}
-        stored = entry.get("sources")
-        out = []
-        for source, data in (stored if isinstance(stored, dict) else {}).items():
-            if isinstance(data, dict):
-                parsed = SourceFeature.from_dict(source, data)
-                if parsed is not None:
-                    out.append(parsed)
-        return out
+        return sources_from_entry(self.entries.get(track.persistent_id))
 
     def fused_for(self, track: Track) -> FusedFeatures | None:
         return fuse_sources(self.sources_for(track))

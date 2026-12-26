@@ -130,7 +130,17 @@ from .rediscover import (
 )
 from .runtime import runtime_summary
 from .settings import Settings
-from .song_data import data_quality_report, format_data_quality
+from .song_data import (
+    data_quality_report,
+    disagreement_inspector_report,
+    format_data_quality,
+    format_disagreements,
+)
+from .features_store import (
+    fuse_sources,
+    load_feature_entries_readonly,
+    sources_from_entry,
+)
 from .song_features import (
     FeatureStore,
     fetch_deezer,
@@ -564,6 +574,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ai-dir", default=None,
                    help="folder holding song-features.json for feature "
                    "coverage (default: ~/Documents/SeTeRShuffle)")
+    p.add_argument("--disagreements", action="store_true",
+                   help="inspect every song whose voting sources disagree "
+                   "by >25 energy points, side-by-side across ReccoBeats, "
+                   "preview, local file, and Deezer (read-only)")
 
     p = sub.add_parser(
         "validate-order",
@@ -794,13 +808,31 @@ def _cmd_data_quality(args: argparse.Namespace) -> int:
     tracks = load_library(args.library)
     ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
     feature_path = ai_dir / "song-features.json"
+    entries, cache_status = load_feature_entries_readonly(feature_path)
+    raw_sources = {
+        t.persistent_id: sources_from_entry(entries.get(t.persistent_id))
+        for t in tracks
+    } if cache_status == "ok" else {}
+
+    if args.disagreements:
+        report = disagreement_inspector_report(
+            tracks, raw_sources, cache_status=cache_status
+        )
+        if args.out is not None:
+            Path(args.out).write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8"
+            )
+        use_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        for line in format_disagreements(report, use_color=use_color):
+            print(line)
+        return 0
+
     features = None
-    if feature_path.is_file():
-        store = FeatureStore(feature_path)
+    if cache_status == "ok":
         features = {
             t.persistent_id: fused
             for t in tracks
-            if (fused := store.fused_for(t)) is not None
+            if (fused := fuse_sources(raw_sources[t.persistent_id])) is not None
         }
     report = data_quality_report(
         tracks,
@@ -812,6 +844,12 @@ def _cmd_data_quality(args: argparse.Namespace) -> int:
     if args.out is not None:
         Path(args.out).write_text(
             json.dumps(report, indent=2) + "\n", encoding="utf-8"
+        )
+    if cache_status == "unreadable":
+        print(
+            "WARNING: song-features.json could not be parsed "
+            "(left untouched, not quarantined). Inspect or back it up "
+            "before re-running fetch-features."
         )
     for line in format_data_quality(report):
         print(line)

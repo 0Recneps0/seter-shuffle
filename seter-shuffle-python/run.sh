@@ -1375,7 +1375,7 @@ fi
 case "$CMD" in
   audit|data-quality|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
   *)
-    echo "usage: $0 {audit|data-quality|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|fetch-features deezer [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|data-quality [--disagreements]|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|fetch-features deezer [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -3227,7 +3227,7 @@ if [ "$CMD" = "menu" ]; then
   while true; do
     print_banner
     print_menu_status_header
-    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
       "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  2) Rediscover${C_RESET:-}" \
@@ -3242,6 +3242,7 @@ if [ "$CMD" = "menu" ]; then
       "${C_BOLD_CYAN:-}  11) Check iCloud sync status${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  12) Fetch measured features (ReccoBeats / Previews / Deezer)${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  13) Song data quality report${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  14) Inspect source disagreements (>25pt)${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
     printf 'Choice: '
     read -r choice || exit 0
@@ -3344,6 +3345,9 @@ if [ "$CMD" = "menu" ]; then
         ;;
       13)
         bash "$ROOT/run.sh" data-quality || notify "SeTeR Shuffle: data quality report failed"
+        ;;
+      14)
+        bash "$ROOT/run.sh" data-quality --disagreements || notify "SeTeR Shuffle: disagreement inspector failed"
         ;;
       0|q|quit)
         exit 0
@@ -3989,9 +3993,15 @@ case "$CMD" in
     log "audit done; nothing was applied"
     ;;
   data-quality)
-    log "data-quality (no Music changes)"
-    step "data-quality" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" || exit 1
-    log "data-quality done; nothing was applied"
+    if [ "${2:-}" = "--disagreements" ] || [ "${2:-}" = "disagreements" ]; then
+      log "data-quality --disagreements (no Music changes)"
+      step "data-quality --disagreements" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" --disagreements || exit 1
+      log "data-quality --disagreements done; nothing was applied"
+    else
+      log "data-quality (no Music changes)"
+      step "data-quality" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" || exit 1
+      log "data-quality done; nothing was applied"
+    fi
     ;;
   fetch-features)
     # Read-only for Music (writes only song-features.json in the
