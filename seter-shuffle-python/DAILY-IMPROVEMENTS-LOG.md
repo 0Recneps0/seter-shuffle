@@ -74,3 +74,16 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
 - **Verification:** `ruff check --select E9,F`, `bash -n`, and `/bin/bash -n` (bash 3.2) passed; 130/130 targeted tests passed in 4.4s; full suite 1,154/1,154 passed under temporary fake `HOME` (1,140 in sandbox, plus 77/77 in `test_options_actions`, `test_options_page`, and `test_song_overviews` with localhost allowed). Note: running the full suite again flipped 6 repo `*.sh` modes to `100755`; restored all 6 to `100644` before committing.
 - **Next idea (`[reliability]`, time-sensitive before Jan 2027):** Graceful Deezer API sunset handling in `features_deezer.py` + CLI/terminal hint (handle `403`/`410`/permanent deprecation responses without polluting retry queues or misreporting healthy songs).
+
+## 2026-12-27 — `[reliability]` Pin Python 3.9 CI job to `ubuntu-24.04` and disable `fail-fast`
+
+- **Summary:**
+  - Prior commit `43596eae` completed all remaining v4.0+ Improvement Plan items across `[efficiency]`, `[reliability]`, `[ux]`, and `[feature]` (including retiring `options_page.py`, adding `DeezerApiDeprecated` handling, and expanding CI to Python `3.9` + `3.12`).
+  - GitHub Actions run `52137659619` on `experimental` failed in `check (3.9)` because `ubuntu-latest` moved to Ubuntu 26.04.1 LTS, where `actions/python-versions` does not provide prebuilt Python `3.9` (`x64`), cancelling `check (3.12)` mid-test-run.
+  - Updated `.github/workflows/ci.yml` to run Python `3.9` on `ubuntu-24.04`, keep Python `3.12` on `ubuntu-latest`, and set `fail-fast: false` so both matrix legs always finish reporting.
+  - Note: automated prompt still referenced `daily-improvements`; pushed to `experimental` per `AGENTS.md` and the 2026-12-24 NotebookLM plan update (`main` untouched).
+- **Files changed:**
+  - `.github/workflows/ci.yml`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on package; `E9,F,FA` on tests), `bash -n` and `/bin/bash -n` (bash 3.2), YAML parse check, and GitHub Actions matrix verification on `experimental` (with temporary fake `HOME`).
+- **Next idea (`[ux]` / housekeeping):** Review and set the blank GitHub repository description and topics (requires user confirmation), and confirm the pending manual macOS cache check (`./run.sh fetch-features 10 && ./run.sh fetch-features deezer 10 && ./run.sh data-quality`).
