@@ -434,7 +434,6 @@ class CliTests(unittest.TestCase):
         args = build_parser().parse_args(["flow", "--library", "x.json", "--ai-overviews"])
         self.assertTrue(_settings_from(args).ai_overviews)
         args = build_parser().parse_args(["flow", "--library", "x.json"])
-        env = dict(os.environ, SETER_AI_OVERVIEWS="0")
         old = os.environ.get("SETER_AI_OVERVIEWS")
         try:
             os.environ["SETER_AI_OVERVIEWS"] = "0"

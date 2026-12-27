@@ -8,17 +8,25 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - name: Install ruff
         run: pip install ruff
       - name: Lint Python package
-        run: ruff check --select E9,F seter-shuffle-python/seter_shuffle
+        run: ruff check --target-version py39 --select E4,E7,E9,F,B,FA seter-shuffle-python/seter_shuffle
+      - name: Lint Python tests
+        run: ruff check --target-version py39 --select E9,F,FA seter-shuffle-python/tests
       - name: Check shell script syntax
         run: bash -n seter-shuffle-python/*.sh *.sh
       - name: Run Python unit tests
         working-directory: seter-shuffle-python
-        run: python3 -m unittest discover -s tests
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME"' EXIT
+          HOME="$TMP_HOME" python3 -m unittest discover -s tests

@@ -339,9 +339,9 @@ class DailyStatusTests(unittest.TestCase):
 
     def test_status_says_cannot_check_launchctl_where_it_is_absent(self) -> None:
         self.write_plist()
-        result = self.run_status()
+        result = self.run_status({"SETER_LAUNCHCTL_BIN": "/nonexistent/launchctl"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        # This Linux VM has no launchctl: the report must say so
+        # With launchctl absent/stubbed missing: the report must say so
         # instead of failing or claiming the job is unloaded.
         self.assertIn("daily job loaded: cannot check on this system", result.stdout)
 

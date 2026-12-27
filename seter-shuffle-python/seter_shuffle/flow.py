@@ -226,12 +226,15 @@ An explicit rng makes the pool draw replayable in tests.
 
 from __future__ import annotations
 
+import math
 import random
 import statistics
 import sys
 from bisect import bisect_left
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import Callable, Mapping, Sequence
 
 from .artists import album_key, artist_compare_key
@@ -267,13 +270,26 @@ _MOOD_RELATED: frozenset[frozenset[str]] = frozenset(
         ("mellow", "dark"),
     )
 )
+_MOOD_NEIGHBORS: dict[str, frozenset[str]] = {
+    mood: frozenset(
+        other
+        for pair in _MOOD_RELATED
+        if mood in pair
+        for other in pair
+        if other != mood
+    )
+    for mood in MOODS
+}
 
 
 def mood_cost(a: str | None, b: str | None, full: int) -> float:
     """Walk cost between two moods: 0 same/unknown, full/2 related, else full."""
     if full <= 0 or a is None or b is None or a == b:
         return 0.0
-    return full / 2.0 if frozenset((a, b)) in _MOOD_RELATED else float(full)
+    neighbors = _MOOD_NEIGHBORS.get(a)
+    if neighbors is not None and b in neighbors:
+        return full / 2.0
+    return float(full)
 
 # Substring groups, checked in this order (first match wins).
 # Groups 1-6 are the original AppleScript groups; groups 8-11 were
@@ -332,11 +348,19 @@ _GENRE_OVERRIDES: tuple[tuple[str, int], ...] = (
 def _group_with(groups: tuple[tuple[int, tuple[str, ...]], ...], genre: str | None) -> int:
     if not genre:
         return 7
-    lowered = str(genre).lower()
+    lowered = genre.lower() if isinstance(genre, str) else str(genre).lower()
     for group, needles in groups:
         if any(needle in lowered for needle in needles):
             return group
     return 7
+
+
+@lru_cache(maxsize=1024)
+def _genre_group_cached(lowered: str) -> int:
+    for needle, group in _GENRE_OVERRIDES:
+        if needle in lowered:
+            return group
+    return _group_with(_GENRE_GROUPS, lowered)
 
 
 def genre_group(genre: str | None) -> int:
@@ -346,16 +370,26 @@ def genre_group(genre: str | None) -> int:
     friends contain "alternative" and used to score as rock, and
     "Dancehall" contains "dance" and used to score as pop/dance.
     """
-    lowered = str(genre or "").lower()
-    for needle, group in _GENRE_OVERRIDES:
-        if needle in lowered:
-            return group
-    return _group_with(_GENRE_GROUPS, genre)
+    if not genre:
+        return 7
+    lowered = genre.lower() if isinstance(genre, str) else str(genre).lower()
+    return _genre_group_cached(lowered)
 
 
 def genres_related(group_a: int, group_b: int) -> bool:
     """Same group, or one of the related pairs."""
     return group_a == group_b or (group_a, group_b) in _RELATED
+
+
+# Precomputed 12x12 genre transition cost table for groups 0..11:
+# 0 same, 3 related, 8 unrelated.
+_GENRE_TRANS_COST: tuple[tuple[int, ...], ...] = tuple(
+    tuple(
+        0 if a == b else (3 if genres_related(a, b) else 8)
+        for b in range(12)
+    )
+    for a in range(12)
+)
 
 
 def _played_tier(played_count: int) -> int:
@@ -385,6 +419,19 @@ def _played_tier(played_count: int) -> int:
     return 12
 
 
+@lru_cache(maxsize=512)
+def _gospel_subgroup_nudge_cached(lowered: str) -> int:
+    if _genre_group_cached(lowered) != 8:
+        return 0
+    if "choir" in lowered or "choral" in lowered:
+        return -4
+    if "worship" in lowered or "praise" in lowered:
+        return -2
+    if "contemporary" in lowered:
+        return 3
+    return 0
+
+
 def _gospel_subgroup_nudge(genre: str | None) -> int:
     """Vibe subgroup inside genre group 8, fallback path only.
 
@@ -395,16 +442,10 @@ def _gospel_subgroup_nudge(genre: str | None) -> int:
     reads brighter), not a tempo measurement. Non-group-8 genres
     get 0 here; the group nudge already covers them.
     """
-    if genre_group(genre) != 8 or not genre:
+    if not genre:
         return 0
-    lowered = str(genre).lower()
-    if "choir" in lowered or "choral" in lowered:
-        return -4
-    if "worship" in lowered or "praise" in lowered:
-        return -2
-    if "contemporary" in lowered:
-        return 3
-    return 0
+    lowered = genre.lower() if isinstance(genre, str) else str(genre).lower()
+    return _gospel_subgroup_nudge_cached(lowered)
 
 
 def _year_band(year: int | None) -> int:
@@ -480,6 +521,15 @@ def familiarity(track: Track) -> int:
     return min(track.played_count, 100) + (25 if track.favorited else 0) + track.rating // 20
 
 
+def _has_valid_bpm(bpm: object) -> bool:
+    return (
+        isinstance(bpm, (int, float))
+        and not isinstance(bpm, bool)
+        and math.isfinite(bpm)
+        and bpm > 0
+    )
+
+
 def flow_energy(track: Track, now: datetime | None = None) -> int:
     """Vibe/energy score 5..100. Never a tempo claim when BPM is missing.
 
@@ -495,8 +545,8 @@ def flow_energy(track: Track, now: datetime | None = None) -> int:
     Skip-heavy songs are still eligible; they just do not score
     like never-skipped ones.
     """
-    if track.bpm is not None and track.bpm > 0:
-        bpm = track.bpm
+    if _has_valid_bpm(track.bpm):
+        bpm = float(track.bpm)  # type: ignore[arg-type]
         if bpm < 80:
             energy = 25
         elif bpm < 100:
@@ -1264,6 +1314,9 @@ def _flow_order_cost(
     lo: int = 0,
     hi: int | None = None,
     limit: float = float("inf"),
+    dirs: Sequence[int] | None = None,
+    decades: Sequence[int | None] | None = None,
+    std_groups: bool | None = None,
 ) -> float:
     """Total cost of a finished Flow order, for the polish pass.
 
@@ -1279,8 +1332,16 @@ def _flow_order_cost(
     polish would trade the walk's genre blocks back into one long
     run to save genre-transition cost.
     """
+    n_order = len(order)
     if hi is None:
-        hi = len(order) - 1
+        hi = n_order - 1
+    if decades is None:
+        decades = [(y // 10) * 10 if y is not None else None for y in years]
+    if std_groups is None:
+        std_groups = all(
+            isinstance(g, int) and not isinstance(g, bool) and 0 <= g < 12
+            for g in groups
+        )
     total_cost = 0.0
     for position in range(lo, hi + 1):
         # Every term below is >= 0, so once the running total reaches
@@ -1288,44 +1349,58 @@ def _flow_order_cost(
         if total_cost >= limit:
             return total_cost
         i = order[position]
-        total_cost += abs(energies[i] - targets[position])
+        target_p = targets[position]
+        energy_i = energies[i]
+        total_cost += abs(energy_i - target_p)
         # Directional term, same as the walk: above target while
         # the arc rises (or below it while it falls) zigzags around
         # the arc. Without it the polish pass happily traded the
         # opener for the closer, ending the set hot, because the
         # jump saving outweighed the arc miss at the two ends.
-        if position + 1 < len(order):
-            rising = targets[position + 1] > targets[position]
-            falling = targets[position + 1] < targets[position]
-        elif position > 0:
-            rising = targets[position] > targets[position - 1]
-            falling = targets[position] < targets[position - 1]
+        if dirs is not None:
+            d = dirs[position]
+            if (d > 0 and energy_i > target_p) or (
+                d < 0 and energy_i < target_p
+            ):
+                total_cost += _DIRECTION_PENALTY
         else:
-            rising = falling = False
-        if (rising and energies[i] > targets[position]) or (
-            falling and energies[i] < targets[position]
-        ):
-            total_cost += _DIRECTION_PENALTY
-        if spacing > 0:
-            window = order[max(0, position - spacing):position]
+            if position + 1 < n_order:
+                rising = targets[position + 1] > target_p
+                falling = targets[position + 1] < target_p
+            elif position > 0:
+                rising = target_p > targets[position - 1]
+                falling = target_p < targets[position - 1]
+            else:
+                rising = falling = False
+            if (rising and energy_i > target_p) or (
+                falling and energy_i < target_p
+            ):
+                total_cost += _DIRECTION_PENALTY
+        if spacing > 0 and position > 0:
+            win_start = position - spacing if position > spacing else 0
             key = artist_keys[i]
             if key != "":
-                for j in window:
-                    if artist_keys[j] == key:
+                for idx in range(win_start, position):
+                    if artist_keys[order[idx]] == key:
                         total_cost += 1000
                         break
             album = album_keys[i]
             if album != "":
-                for j in window:
-                    if album_keys[j] == album:
+                for idx in range(win_start, position):
+                    if album_keys[order[idx]] == album:
                         total_cost += _ALBUM_SPACING_PENALTY
                         break
         if position == 0:
             continue
         prev = order[position - 1]
-        if groups[i] != groups[prev]:
-            total_cost += 3 if genres_related(groups[i], groups[prev]) else 8
-        elif groups[i] != _UNKNOWN_GENRE_GROUP:
+        g_cur = groups[i]
+        g_prev = groups[prev]
+        if g_cur != g_prev:
+            if std_groups:
+                total_cost += _GENRE_TRANS_COST[g_prev][g_cur]
+            else:
+                total_cost += 3 if genres_related(g_cur, g_prev) else 8
+        elif g_cur != _UNKNOWN_GENRE_GROUP:
             # Genre streak, same charge the walk paid to extend
             # this run: count the same-group run immediately
             # before this position (bounded by the cap, so a span
@@ -1337,22 +1412,22 @@ def _flow_order_cost(
             while (
                 back >= 0
                 and run_before < _GENRE_STREAK_MAX_RUN
-                and groups[order[back]] == groups[i]
+                and groups[order[back]] == g_cur
             ):
                 run_before += 1
                 back -= 1
             total_cost += _genre_streak_cost(run_before)
-        if years[prev] is not None and years[i] is not None:
-            decade_diff = abs(
-                (years[prev] // 10) * 10 - (years[i] // 10) * 10
-            )
+        d_prev = decades[prev]
+        d_cur = decades[i]
+        if d_prev is not None and d_cur is not None:
+            decade_diff = abs(d_prev - d_cur)
             if decade_diff == 10:
                 total_cost += 2
             elif decade_diff > 10:
                 total_cost += 4
-        if energies[i] == energies[prev]:
+        if energy_i == energies[prev]:
             total_cost += 4
-        jump = abs(energies[i] - energies[prev])
+        jump = abs(energy_i - energies[prev])
         if jump > _POLISH_JUMP_FREE:
             total_cost += (jump - _POLISH_JUMP_FREE) * _POLISH_JUMP_WEIGHT
         if moods is not None and mood_weight > 0:
@@ -1374,6 +1449,8 @@ def _polish_flow_order(
     moods: list[str | None] | None,
     mood_weight: int,
     clock: _FlowClock,
+    decades: list[int | None] | None = None,
+    std_groups: bool | None = None,
 ) -> list[int]:
     """Swap or relocate nearby songs while a move lowers the cost.
 
@@ -1389,12 +1466,39 @@ def _polish_flow_order(
     if total < 3:
         return order
 
+    if decades is None:
+        decades = [(y // 10) * 10 if y is not None else None for y in years]
+    if std_groups is None:
+        std_groups = all(
+            isinstance(g, int) and not isinstance(g, bool) and 0 <= g < 12
+            for g in groups
+        )
+
     fixed_targets = None
+    fixed_dirs: list[int] | None = None
     if not clock.active:
         fixed_targets = [
             _arc_target(p, total, arc_lo, arc_hi, shape)
             for p in range(1, total + 1)
         ]
+        fixed_dirs = []
+        for pos in range(total):
+            if pos + 1 < total:
+                if fixed_targets[pos + 1] > fixed_targets[pos]:
+                    fixed_dirs.append(1)
+                elif fixed_targets[pos + 1] < fixed_targets[pos]:
+                    fixed_dirs.append(-1)
+                else:
+                    fixed_dirs.append(0)
+            elif pos > 0:
+                if fixed_targets[pos] > fixed_targets[pos - 1]:
+                    fixed_dirs.append(1)
+                elif fixed_targets[pos] < fixed_targets[pos - 1]:
+                    fixed_dirs.append(-1)
+                else:
+                    fixed_dirs.append(0)
+            else:
+                fixed_dirs.append(0)
 
     # Capped-duration prefix sums for the current order, so a
     # candidate span's time-aware targets start from the elapsed
@@ -1429,7 +1533,8 @@ def _polish_flow_order(
         return _flow_order_cost(
             candidate, energies, groups, years, artist_keys,
             album_keys, spacing, targets, moods, mood_weight,
-            lo=lo, hi=hi, limit=limit,
+            lo=lo, hi=hi, limit=limit, dirs=fixed_dirs, decades=decades,
+            std_groups=std_groups,
         )
 
     # Cost of the CURRENT order per span, reused until a move lands.
@@ -1437,7 +1542,9 @@ def _polish_flow_order(
 
     def adjacent_repeats(candidate: list[int]) -> set[tuple[str, str]]:
         repeats = set()
-        for a, b in zip(candidate, candidate[1:]):
+        for k in range(total - 1):
+            a = candidate[k]
+            b = candidate[k + 1]
             if artist_keys[a] != "" and artist_keys[a] == artist_keys[b]:
                 repeats.add(("artist", artist_keys[a]))
             if album_keys[a] != "" and album_keys[a] == album_keys[b]:
@@ -1461,21 +1568,26 @@ def _polish_flow_order(
         targets there are unchanged too.
         """
         nonlocal order
-        local = [
-            candidate[k:k + 2]
-            for k in range(max(0, first - 1), min(total - 1, last + 1))
-        ]
-        if any(
-            (artist_keys[a] != ""
-             and artist_keys[a] == artist_keys[b]
-             and ("artist", artist_keys[a]) not in allowed_repeats)
-            or (album_keys[a] != ""
-                and album_keys[a] == album_keys[b]
-                and ("album", album_keys[a]) not in allowed_repeats)
-            for a, b in local
-        ):
-            return False
-        lo = max(0, first - 1)
+        k_lo = first - 1 if first > 0 else 0
+        k_hi = last + 1 if last + 1 < total - 1 else total - 1
+        for k in range(k_lo, k_hi):
+            a = candidate[k]
+            b = candidate[k + 1]
+            ka = artist_keys[a]
+            if (
+                ka != ""
+                and ka == artist_keys[b]
+                and ("artist", ka) not in allowed_repeats
+            ):
+                return False
+            aa = album_keys[a]
+            if (
+                aa != ""
+                and aa == album_keys[b]
+                and ("album", aa) not in allowed_repeats
+            ):
+                return False
+        lo = k_lo
         # The span must reach past the spacing window and past
         # where a genre run the move merges or breaks stops
         # changing streak charges: a position further than
@@ -1593,11 +1705,14 @@ def _polish_flow_order(
             targets = clock.fraction_targets(
                 candidate, arc_lo, arc_hi, shape
             )
+            dirs = None
         else:
             targets = fixed_targets
+            dirs = fixed_dirs
         return _flow_order_cost(
             candidate, energies, groups, years, artist_keys,
             album_keys, spacing, targets, moods, mood_weight,
+            dirs=dirs, decades=decades, std_groups=std_groups,
         )
 
     # Two greedy paths, keep the better (2026-12-20): phases
@@ -1699,12 +1814,21 @@ def flow_order(
     shape = normalize_flow_shape(shape)
     familiarity = familiarity if familiarity is not None else [0] * n
     album_keys = album_keys if album_keys is not None else [""] * n
-    used = [False] * n
+    decades = [(y // 10) * 10 if y is not None else None for y in years]
+    all_std_groups = all(
+        isinstance(g, int) and not isinstance(g, bool) and 0 <= g < 12
+        for g in groups
+    )
+    unused_indices: list[int] = list(range(n))
     order: list[int] = []
-    recent: list[str] = []
-    recent_albums: list[str] = []
+    recent: deque[str] = deque()
+    recent_albums: deque[str] = deque()
+    recent_artist_counts: dict[str, int] = {}
+    recent_album_counts: dict[str, int] = {}
     picked_artists: dict[str, int] = {}
     picked_albums: dict[str, int] = {}
+    artist_repeat_cost_map: dict[str, int] = {}
+    album_repeat_cost_map: dict[str, int] = {}
     # Genre share cost state: each known group's share of the
     # known-genre pool, and how many known-genre picks each group
     # has taken so far (see _genre_share_cost).
@@ -1713,11 +1837,21 @@ def flow_order(
         if group != _UNKNOWN_GENRE_GROUP:
             pool_genre_counts[group] = pool_genre_counts.get(group, 0) + 1
     known_pool = sum(pool_genre_counts.values())
+    pool_genre_shares: dict[int, float] = (
+        {g: cnt / known_pool for g, cnt in pool_genre_counts.items()}
+        if known_pool
+        else {}
+    )
     picked_genres: dict[int, int] = {}
     known_picked = 0
+    mood_keys: set[str] = set(MOODS)
+    if moods is not None:
+        for m in moods:
+            if m is not None:
+                mood_keys.add(m)
     prev_group: int | None = None
     prev_group_run = 0
-    prev_year: int | None = None
+    prev_decade: int | None = None
     prev_energy: int | None = None
     prev_mood: str | None = None
     clock = _FlowClock(durations, n, total)
@@ -1757,9 +1891,7 @@ def flow_order(
             # Energies are small integers, so each distinct value is
             # judged once, against its two nearest later targets.
             verdicts: dict[int, bool] = {}
-            for i in range(n):
-                if used[i]:
-                    continue
+            for i in unused_indices:
                 energy = energies[i]
                 verdict = verdicts.get(energy)
                 if verdict is None:
@@ -1775,51 +1907,92 @@ def flow_order(
                     )
                 if verdict:
                     stranded.add(i)
+        # Precompute per-group and per-mood tables once per outer
+        # position so the inner candidate loop does pure indexing.
+        if all_std_groups:
+            if prev_group is None:
+                genre_trans_by_group = [0] * 12
+                moves_by_group = [1] * 12
+            else:
+                trans_row = _GENRE_TRANS_COST[prev_group]
+                streak_val = _genre_streak_cost(prev_group_run)
+                genre_trans_by_group = [
+                    (streak_val if g != _UNKNOWN_GENRE_GROUP else 0)
+                    if g == prev_group else trans_row[g]
+                    for g in range(12)
+                ]
+                moves_by_group = [0 if g != prev_group else 1 for g in range(12)]
+            if known_pool:
+                genre_share_by_group = [
+                    _genre_share_cost(
+                        picked_genres.get(g, 0),
+                        known_picked,
+                        pool_genre_shares[g],
+                    )
+                    if (g != _UNKNOWN_GENRE_GROUP and g in pool_genre_shares)
+                    else 0.0
+                    for g in range(12)
+                ]
+            else:
+                genre_share_by_group = [0.0] * 12
+        mood_cost_by_mood: dict[str | None, float] | None = None
+        if moods is not None and mood_weight > 0:
+            mood_cost_by_mood = {None: 0.0}
+            for m in mood_keys:
+                mood_cost_by_mood[m] = mood_cost(prev_mood, m, mood_weight)
         best_idx = -1
+        best_unused_pos = -1
         best_key: tuple[float, int, int, int] | None = None
-        for i in range(n):
-            if used[i]:
-                continue
-            cost = abs(energies[i] - target)
+        for pos_u, i in enumerate(unused_indices):
+            energy_i = energies[i]
+            cost = abs(energy_i - target)
             # Directional cost: on the rise, a song hotter than the
             # target jumps ahead of the arc; on the fall, a song
             # colder than the target drops below it early. Either
             # way the sequence zigzags around the arc instead of
             # tracking it, so the wrong side costs a little extra.
-            if direction > 0 and energies[i] > target:
+            if direction > 0 and energy_i > target:
                 cost += _DIRECTION_PENALTY
-            elif direction < 0 and energies[i] < target:
+            elif direction < 0 and energy_i < target:
                 cost += _DIRECTION_PENALTY
-            if prev_group is not None:
-                if groups[i] == prev_group:
-                    # Genre streak: staying is free for a short
-                    # block, then costs escalating extra (see
-                    # _genre_streak_cost), so the walk cannot lock
-                    # into the first group it lands in while other
-                    # groups have arc-fitting songs. Group 7
-                    # (anything else, blank tags included) never
-                    # counts as a run.
-                    if groups[i] != _UNKNOWN_GENRE_GROUP:
-                        cost += _genre_streak_cost(prev_group_run)
-                elif genres_related(groups[i], prev_group):
-                    cost += 3
-                else:
-                    cost += 8
-            if prev_year is not None and years[i] is not None:
-                decade_diff = abs((prev_year // 10) * 10 - (years[i] // 10) * 10)
-                if decade_diff == 0:
-                    pass
-                elif decade_diff == 10:
+            g_i = groups[i]
+            if all_std_groups:
+                cost += genre_trans_by_group[g_i]
+                moves = moves_by_group[g_i]
+                share_cost = genre_share_by_group[g_i]
+            else:
+                if prev_group is not None:
+                    if g_i == prev_group:
+                        if g_i != _UNKNOWN_GENRE_GROUP:
+                            cost += _genre_streak_cost(prev_group_run)
+                    elif genres_related(g_i, prev_group):
+                        cost += 3
+                    else:
+                        cost += 8
+                moves = 0 if prev_group is not None and g_i != prev_group else 1
+                share_cost = (
+                    _genre_share_cost(
+                        picked_genres.get(g_i, 0),
+                        known_picked,
+                        pool_genre_shares[g_i],
+                    )
+                    if (g_i != _UNKNOWN_GENRE_GROUP and g_i in pool_genre_shares)
+                    else 0.0
+                )
+            d_i = decades[i]
+            if prev_decade is not None and d_i is not None:
+                decade_diff = abs(prev_decade - d_i)
+                if decade_diff == 10:
                     cost += 2
-                else:
+                elif decade_diff > 10:
                     cost += 4
             # Break flat blocks: repeating the exact previous energy
             # costs a little, so a pool of identical scores cannot
             # fill half the playlist before the arc moves.
-            if prev_energy is not None and energies[i] == prev_energy:
+            if prev_energy is not None and energy_i == prev_energy:
                 cost += 4
-            if moods is not None and mood_weight > 0:
-                cost += mood_cost(prev_mood, moods[i], mood_weight)
+            if mood_cost_by_mood is not None:
+                cost += mood_cost_by_mood[moods[i]]
             # Stranded-song rule: when a stranded song exists, any
             # other pick wastes this slot on a song with a good home
             # later and strands the hot song at the end. The 500
@@ -1827,14 +2000,14 @@ def flow_order(
             if stranded and i not in stranded:
                 cost += _STRANDED_PENALTY
             key = artist_keys[i]
-            if key != "" and key in recent:
+            if key in recent_artist_counts:
                 cost += 1000
             # Album spacing: a soundtrack or compilation track whose
             # album appeared within the last `spacing` picks costs
             # the same as a repeated artist. A blank album key never
             # counts, so untagged tracks are never spaced apart.
             album = album_keys[i]
-            if album != "" and album in recent_albums:
+            if album in recent_album_counts:
                 cost += _ALBUM_SPACING_PENALTY
             # Repeat cost: spacing keeps repeats apart but cannot
             # stop one artist (or album) filling the set a few
@@ -1845,34 +2018,23 @@ def flow_order(
             # Blank keys never count. The polish pass only reorders
             # the picked set, so these counts are walk-only.
             if key != "":
-                cost += _repeat_cost(picked_artists.get(key, 0))
+                cost += artist_repeat_cost_map.get(key, 0)
             if album != "":
-                cost += _repeat_cost(picked_albums.get(album, 0))
+                cost += album_repeat_cost_map.get(album, 0)
             # Genre share: a group picked ahead of its share of
             # the pool costs extra (see _genre_share_cost), so
             # breaking a majority-genre streak does not hand half
             # the set to a minority genre. Group 7 never counts.
-            if groups[i] != _UNKNOWN_GENRE_GROUP and known_pool:
-                cost += _genre_share_cost(
-                    picked_genres.get(groups[i], 0),
-                    known_picked,
-                    pool_genre_counts[groups[i]] / known_pool,
-                )
-            # Tie-break: different genre from the previous pick (0)
-            # beats the same genre (1); no previous pick means all
-            # candidates tie on this axis.
-            moves = (
-                0
-                if prev_group is not None and groups[i] != prev_group
-                else 1
-            )
+            if share_cost:
+                cost += share_cost
             candidate_key = (cost, moves, -familiarity[i], i)
             if best_key is None or candidate_key < best_key:
                 best_key = candidate_key
                 best_idx = i
+                best_unused_pos = pos_u
         if best_idx < 0:
             break
-        used[best_idx] = True
+        unused_indices.pop(best_unused_pos)
         order.append(best_idx)
         if clock.active:
             clock.advance(best_idx)
@@ -1881,23 +2043,41 @@ def flow_order(
         else:
             prev_group_run = 1
         prev_group = groups[best_idx]
-        prev_year = years[best_idx]
+        prev_decade = decades[best_idx]
         prev_energy = energies[best_idx]
         prev_mood = moods[best_idx] if moods is not None else None
         key = artist_keys[best_idx]
         if key != "":
-            recent.append(key)
-            while len(recent) > spacing:
-                recent.pop(0)
+            if spacing > 0:
+                recent.append(key)
+                recent_artist_counts[key] = recent_artist_counts.get(key, 0) + 1
+                if len(recent) > spacing:
+                    old_key = recent.popleft()
+                    cnt = recent_artist_counts[old_key] - 1
+                    if cnt <= 0:
+                        del recent_artist_counts[old_key]
+                    else:
+                        recent_artist_counts[old_key] = cnt
+            new_artist_cnt = picked_artists.get(key, 0) + 1
+            picked_artists[key] = new_artist_cnt
+            if new_artist_cnt >= _REPEAT_FREE_PICKS:
+                artist_repeat_cost_map[key] = _repeat_cost(new_artist_cnt)
         album = album_keys[best_idx]
         if album != "":
-            recent_albums.append(album)
-            while len(recent_albums) > spacing:
-                recent_albums.pop(0)
-        if key != "":
-            picked_artists[key] = picked_artists.get(key, 0) + 1
-        if album != "":
-            picked_albums[album] = picked_albums.get(album, 0) + 1
+            if spacing > 0:
+                recent_albums.append(album)
+                recent_album_counts[album] = recent_album_counts.get(album, 0) + 1
+                if len(recent_albums) > spacing:
+                    old_album = recent_albums.popleft()
+                    cnt = recent_album_counts[old_album] - 1
+                    if cnt <= 0:
+                        del recent_album_counts[old_album]
+                    else:
+                        recent_album_counts[old_album] = cnt
+            new_album_cnt = picked_albums.get(album, 0) + 1
+            picked_albums[album] = new_album_cnt
+            if new_album_cnt >= _REPEAT_FREE_PICKS:
+                album_repeat_cost_map[album] = _repeat_cost(new_album_cnt)
         if groups[best_idx] != _UNKNOWN_GENRE_GROUP:
             picked_genres[groups[best_idx]] = (
                 picked_genres.get(groups[best_idx], 0) + 1
@@ -1906,6 +2086,7 @@ def flow_order(
     return _polish_flow_order(
         order, energies, groups, years, artist_keys, album_keys,
         spacing, arc_lo, arc_hi, shape, moods, mood_weight, clock,
+        decades=decades, std_groups=all_std_groups,
     )
 
 
@@ -2077,7 +2258,7 @@ def prepare_flow(
     pool_tracks = [eligible[i] for i in pool]
     arc_lo = arc_hi = None
     if pool_energies and all(
-        t.bpm is None or t.bpm <= 0 for t in pool_tracks
+        not _has_valid_bpm(t.bpm) for t in pool_tracks
     ):
         lo, hi = min(pool_energies), max(pool_energies)
         if hi - lo >= 10:

@@ -373,11 +373,11 @@ class ReadonlyCacheAndCliTests(unittest.TestCase):
             self.assertIn("53.0 pt", text)
             self.assertNotIn("\033[", text)
 
-    def test_run_sh_wires_disagreements_cli_and_menu_14(self):
+    def test_run_sh_wires_disagreements_cli_and_menu_12(self):
         run_text = RUN_SH.read_text(encoding="utf-8")
         self.assertIn("data-quality [--disagreements]", run_text)
-        self.assertIn("13) Song data quality report", run_text)
-        self.assertIn("14) Inspect source disagreements (>25pt)", run_text)
+        self.assertIn("11) Song data quality report", run_text)
+        self.assertIn("12) Inspect source disagreements (>25pt)", run_text)
         self.assertIn('bash "$ROOT/run.sh" data-quality --disagreements', run_text)
         self.assertIn(
             'if [ "${2:-}" = "--disagreements" ] || [ "${2:-}" = "disagreements" ]; then',

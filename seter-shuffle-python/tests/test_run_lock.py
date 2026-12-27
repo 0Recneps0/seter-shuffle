@@ -57,7 +57,7 @@ class LockTests(unittest.TestCase):
 
     def test_second_run_is_refused_while_owner_alive(self):
         holder = subprocess.Popen(
-            ["bash", "-c", f'set -u; STATE="{self.state}"; LOG="{self.state}/log"; {lock_block("run.sh")}\nacquire_lock holder && echo held && sleep 30'],
+            ["bash", "-c", f'set -u; STATE="{self.state}"; LOG="{self.state}/log"; {lock_block("run.sh")}\nacquire_lock holder && echo held && exec sleep 30'],
             stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
@@ -106,7 +106,8 @@ class WiringTests(unittest.TestCase):
 
     def test_run_sh_locks_mutating_commands_only(self):
         text = (ROOT / "run.sh").read_text(encoding="utf-8")
-        self.assertIn("audit|data-quality|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;", text)
+        self.assertIn("audit|data-quality|hygiene|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|fetch-features|fetch-data|flow-presets|snapshots|options-state|options-set|sync-status) ;;", text)
+        self.assertIn("smart-playlist)", text)
         self.assertIn('acquire_lock "run.sh $CMD"', text)
         self.assertIn("trap 'rm -rf \"$WORK\"; release_lock' EXIT", text)
 

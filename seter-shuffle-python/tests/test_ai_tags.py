@@ -537,7 +537,8 @@ print(json.dumps({"tags": tags}) if "batch" in a[a.index("--schema") + 1] else j
 
     def test_flow_with_ai_but_no_fm_still_succeeds(self):
         self.env["PATH"] = "/usr/bin:/bin"  # fm gone
-        r = self.run_cli("flow", "--library", str(self.lib), "--seed", "3", "--ai", "--flow-size", "10")
+        self.env["SETER_FM_BIN"] = "/nonexistent/fm"
+        r = self.run_cli("flow", "--library", str(self.lib), "--seed", "3", "--flow-size", "10", "--ai")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("AI tagging stopped", r.stderr)
 

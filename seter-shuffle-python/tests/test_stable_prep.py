@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -184,23 +185,51 @@ class DailyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
+        self.app_dir = self.base / "app"
+        self.app_dir.mkdir()
+        for name in ("daily.sh", "run.sh", "check-python.sh"):
+            dst = self.app_dir / name
+            shutil.copy2(ROOT / name, dst)
+            dst.chmod(0o755)
+        shutil.copytree(ROOT / "seter_shuffle", self.app_dir / "seter_shuffle")
+        shutil.copytree(ROOT / "bridge", self.app_dir / "bridge")
         self.state = self.base / "state"
         self.state.mkdir()
+        self.bindir = self.base / "bin"
+        self.bindir.mkdir()
+        stub_osascript = self.bindir / "osascript"
+        stub_osascript.write_text(
+            "#!/bin/bash\necho 'osascript unavailable in test' >&2\nexit 1\n",
+            encoding="utf-8",
+        )
+        stub_osascript.chmod(0o755)
         self.env = {
             "SETER_STATE_DIR": str(self.state),
             "SETER_BACKUP_DIR": str(self.base / "backups"),
+            "PATH": str(self.bindir) + os.pathsep + os.environ.get("PATH", ""),
         }
+
+    def _run_daily(self, args: list[str], env_extra: dict[str, str]) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env["SETER_TEST_MODE"] = "1"
+        env.update(env_extra)
+        return subprocess.run(
+            ["bash", str(self.app_dir / "daily.sh"), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
     def test_daily_without_mappings_attempts_selfprobe_and_fails_closed(self) -> None:
         # v3.0.2: daily.sh no longer refuses for lack of a mapping
-        # without trying; it auto self-probes first. On this
-        # machine there is no osascript, so the probe fails, and
-        # the run must fail closed naming the target and snapshot,
-        # before any build step.
-        result = run_script("daily.sh", ["My New Sandwich Recipe"], self.env)
+        # without trying; it auto self-probes first. With osascript
+        # stubbed to fail, the probe fails, and the run must fail
+        # closed naming the target and snapshot, before any build step.
+        result = self._run_daily(["My New Sandwich Recipe"], self.env)
         self.assertNotEqual(result.returncode, 0)
         combined = result.stdout + result.stderr
         self.assertIn("auto self-probe failed for 'My New Sandwich Recipe'", combined)
@@ -214,13 +243,12 @@ class DailyTests(unittest.TestCase):
 
     def test_daily_stale_mapping_is_refreshed_by_probe_or_fails_closed(self) -> None:
         # v3.0.2: a stale mapping is no longer the refusal itself;
-        # the auto self-probe refreshes it. On this machine the
-        # probe cannot run (no osascript), so the run fails at
-        # the probe, not at a stale-mapping check, and still
-        # changes nothing.
+        # the auto self-probe refreshes it. With osascript stubbed
+        # to fail, the run fails at the probe, not at a stale-mapping
+        # check, and still changes nothing.
         write_mapping(self.state, "My New Sandwich Recipe", age_seconds=180000)
         write_mapping(self.state, "SeTeR Rediscover")
-        result = run_script("daily.sh", ["My New Sandwich Recipe"], self.env)
+        result = self._run_daily(["My New Sandwich Recipe"], self.env)
         self.assertNotEqual(result.returncode, 0)
         combined = result.stdout + result.stderr
         self.assertIn("auto self-probe failed for 'My New Sandwich Recipe'", combined)
@@ -232,7 +260,7 @@ class DailyTests(unittest.TestCase):
         write_mapping(self.state, "SeTeR Flow")
         env = dict(self.env)
         env["SETER_DAILY_DRY_RUN"] = "1"
-        result = run_script("daily.sh", ["My New Sandwich Recipe"], env)
+        result = self._run_daily(["My New Sandwich Recipe"], env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("dry run", result.stdout + result.stderr)
 

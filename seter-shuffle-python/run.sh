@@ -56,25 +56,20 @@
 #                                   tagging is always on for the daily
 #                                   run; logs to $STATE/daily.log
 #   ./run.sh daily-status           read-only daily health report: plist,
-#                                   loaded job, last run, AI state,
+#                                   launcher, loaded job, last run,
+#                                   missed/blocked alerts, AI state,
 #                                   newest manifest; changes nothing
-#   ./run.sh options-page [port]    the Options page: the same 25
-#                                   settings as the terminal Options
-#                                   submenu, as an HTML page with
-#                                   real buttons, toggles, dropdowns
-#                                   and number inputs, served on
-#                                   127.0.0.1 only (default port
-#                                   8901, next free port if busy);
-#                                   changes save as they are made,
-#                                   through the same files the menu
-#                                   writes, so the page and the menu
-#                                   always agree. Stop the server
-#                                   with Ctrl-C. options-state and
-#                                   options-set are the page's
-#                                   plumbing (read all settings as
-#                                   JSON / apply one validated
-#                                   change); they print only their
-#                                   result on stdout.
+#   ./run.sh options-state          machine-readable JSON state of all
+#   ./run.sh options-set <k> <v>    25 options (same schema as menu 8)
+#   ./run.sh fetch-data [src] [lim] unified read-only fetch (features +
+#                                   overviews; src: recommended|all|
+#                                   features|reccobeats|preview|deezer|
+#                                   overviews)
+#   ./run.sh hygiene                read-only duplicate & metadata gaps
+#   ./run.sh flow-presets           manage Flow presets (save/activate)
+#   ./run.sh snapshots              read-only snapshot history browser
+#   ./run.sh smart-playlist         LLM Smart Vibe Playlists (Gemini key
+#                                   or zero-key export-prompt/import)
 #   ./run.sh fetch-features [limit]
 #   ./run.sh fetch-features deezer [limit]
 #                                   fetch measured song features
@@ -394,11 +389,16 @@ mapping_file_for() {
 # check-python.sh itself, so this split is safe.
 CHECK_OUT="$(bash "$ROOT/check-python.sh")" || exit 2
 PY="${CHECK_OUT%% *}"
+# Colon-safe Python module runner: workspace paths can contain ':'
+# (which splits PYTHONPATH), so insert SETER_PKG_ROOT via sys.path.
+run_py() {
+  local mod="$1"; shift
+  SETER_PKG_ROOT="${ROOT:-.}" "${PY:-python3}" -c 'import os, runpy, sys; root = os.environ.pop("SETER_PKG_ROOT", ""); root and sys.path.insert(0, root); mod = sys.argv.pop(1); sys.argv[0] = mod; runpy.run_module(mod, run_name="__main__", alter_sys=True)' "$mod" "$@"
+}
 # Machine-readable subcommands (options-state, options-set) print
 # only their result on stdout: the python line goes to the log
 # file only for them, never to the terminal, or it would corrupt
-# the JSON the options page parses. Every other command keeps
-# the line on the terminal as before.
+# JSON output. Every other command keeps the line on the terminal.
 if [ "${1:-}" = "options-state" ] || [ "${1:-}" = "options-set" ]; then
   printf '%s python: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$CHECK_OUT" >> "$LOG"
 else
@@ -550,10 +550,13 @@ options_set_split_collabs() {
 # default; the menu validates on write, so a bad file can only
 # come from a hand edit.
 options_probe_max_age() {
-  local dir val
+  local dir val=""
   dir="$(options_dir)"
   if [ -f "$dir/probe-max-age-hours" ]; then
-    val="$(head -n 1 "$dir/probe-max-age-hours" 2>/dev/null | tr -d ' \t\r\n')"
+    IFS= read -r val < "$dir/probe-max-age-hours" 2>/dev/null || [ -n "${val:-}" ] || { printf '0'; return 0; }
+    val="${val// /}"
+    val="${val//$'\t'/}"
+    val="${val//$'\r'/}"
     case "$val" in
       ''|*[!0-9]*) printf '0'; return 0 ;;
     esac
@@ -586,23 +589,39 @@ options_write_probe_max_age() {
 # playlist name. The value is printed exactly (spaces preserved);
 # only a trailing newline / carriage return / spaces are stripped.
 options_flow_source() {
-  local val lower
+  local dir val="" lower
   if [ -n "${SETER_FLOW_SOURCE:-}" ]; then
     val="$SETER_FLOW_SOURCE"
-  elif [ -f "$(options_dir)/flow-source-playlist" ]; then
-    val="$(head -n 1 "$(options_dir)/flow-source-playlist" 2>/dev/null)"
-    val="${val%$'\r'}"
-    val="$(printf '%s' "$val" | sed 's/[[:space:]]*$//')"
   else
+    dir="$(options_dir)"
+    if [ -f "$dir/flow-source-playlist" ]; then
+      IFS= read -r val < "$dir/flow-source-playlist" 2>/dev/null || [ -n "${val:-}" ] || { printf 'library'; return 0; }
+      val="${val%$'\r'}"
+      while [ "${val%[[:space:]]}" != "$val" ]; do
+        val="${val%[[:space:]]}"
+      done
+    else
+      printf 'library'
+      return 0
+    fi
+  fi
+  case "$val" in
+    library|LIBRARY|Library)
+      printf 'library'
+      return 0
+      ;;
+  esac
+  lower="${val// /}"
+  lower="${lower//$'\t'/}"
+  lower="${lower//$'\r'/}"
+  if [ -z "$lower" ]; then
     printf 'library'
     return 0
   fi
-  lower="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r')"
-  if [ -z "$lower" ] || [ "$lower" = "library" ]; then
-    printf 'library'
-  else
-    printf '%s' "$val"
-  fi
+  case "$(printf '%s' "$lower" | tr '[:upper:]' '[:lower:]')" in
+    ''|library) printf 'library' ;;
+    *) printf '%s' "$val" ;;
+  esac
 }
 
 # Whether SETER_FLOW_SOURCE was set before this process started
@@ -643,16 +662,21 @@ options_set_flow_source() {
 # name is printed exactly (spaces preserved); only a trailing
 # newline / carriage return / spaces are stripped.
 options_flow_target() {
-  local val trimmed
+  local dir val="" trimmed
   if [ -n "${SETER_FLOW_TARGET:-}" ]; then
     printf '%s' "$SETER_FLOW_TARGET"
     return 0
   fi
-  if [ -f "$(options_dir)/flow-target-playlist" ]; then
-    val="$(head -n 1 "$(options_dir)/flow-target-playlist" 2>/dev/null)"
+  dir="$(options_dir)"
+  if [ -f "$dir/flow-target-playlist" ]; then
+    IFS= read -r val < "$dir/flow-target-playlist" 2>/dev/null || [ -n "${val:-}" ] || { printf 'SeTeR Flow'; return 0; }
     val="${val%$'\r'}"
-    val="$(printf '%s' "$val" | sed 's/[[:space:]]*$//')"
-    trimmed="$(printf '%s' "$val" | tr -d ' \t\r')"
+    while [ "${val%[[:space:]]}" != "$val" ]; do
+      val="${val%[[:space:]]}"
+    done
+    trimmed="${val// /}"
+    trimmed="${trimmed//$'\t'/}"
+    trimmed="${trimmed//$'\r'/}"
     if [ -n "$trimmed" ]; then
       printf '%s' "$val"
       return 0
@@ -693,9 +717,13 @@ options_set_flow_target() {
 # number/flag files, never for playlist names (their spaces
 # matter).
 options_read_file() {
-  local file="$1" val
-  if [ -f "$(options_dir)/$file" ]; then
-    val="$(head -n 1 "$(options_dir)/$file" 2>/dev/null | tr -d ' \t\r\n')"
+  local file="$1" dir val=""
+  dir="$(options_dir)"
+  if [ -f "$dir/$file" ]; then
+    IFS= read -r val < "$dir/$file" 2>/dev/null || [ -n "${val:-}" ] || return 0
+    val="${val// /}"
+    val="${val//$'\t'/}"
+    val="${val//$'\r'/}"
     printf '%s' "$val"
   fi
 }
@@ -1357,7 +1385,14 @@ sync_bar() {
     echo "sync bar skipped (SETER_NO_SYNC_BAR=1); check with ./run.sh sync-status"
     return 0
   fi
-  "$PY" -m seter_shuffle.sync_progress --bridge "$BRIDGE/sync-status.applescript"
+  run_py seter_shuffle.sync_progress --bridge "$BRIDGE/sync-status.applescript"
+}
+
+maybe_post_apply_sync_bar() {
+  if [ -t 1 ] && [ "${LOCK_OWNED:-0}" = "1" ] && [ -z "${SETER_NO_SYNC_BAR:-}" ]; then
+    release_lock
+    sync_bar || true
+  fi
 }
 
 # Bare ./run.sh opens the interactive menu when stdin is a
@@ -1373,9 +1408,9 @@ else
   CMD="${1:-}"
 fi
 case "$CMD" in
-  audit|data-quality|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
+  audit|data-quality|hygiene|flowPreview|flow|shuffle|shuffle-preview|rediscover-preview|rediscover|undo|dedupe|restore|probe|probe-keep|sortprobe|selfprobe|menu|daily|daily-status|organize|backups|fetch-overviews|fetch-features|fetch-data|flow-presets|snapshots|smart-playlist|options-state|options-set|sync-status) ;;
   *)
-    echo "usage: $0 {audit|data-quality [--disagreements]|flowPreview|flow|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|fetch-features deezer [limit]|options-page [port]|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
+    echo "usage: $0 {audit|data-quality [--disagreements]|hygiene|flowPreview [--why] [--preset NAME]|flow [--preset NAME]|shuffle [playlist] [size]|shuffle-preview [playlist] [size]|rediscover-preview [--why]|rediscover|undo <playlist>|dedupe <playlist>|restore <playlist> <backup-txt>|probe|probe-keep|sortprobe <throwaway> <target> <sort-label>|selfprobe <playlist>|menu|daily [playlist]|daily-status|organize|backups [playlist]|fetch-overviews [limit]|fetch-features [limit]|fetch-features deezer [limit]|fetch-data [source] [limit]|flow-presets|snapshots|smart-playlist|options-state|options-set <key> <value>|sync-status} (run with no arguments in a terminal to open the menu)" >&2
     exit 2
     ;;
 esac
@@ -1443,7 +1478,23 @@ acquire_lock() {
 # itself below: a dry run must skip the lock, and a refusal must
 # say DAILY SKIPPED, which the generic refusal cannot.
 case "$CMD" in
-  audit|data-quality|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|fetch-features|options-page|options-state|options-set|sync-status) ;;
+  audit|data-quality|hygiene|flowPreview|rediscover-preview|shuffle-preview|menu|daily-status|organize|backups|daily|fetch-overviews|fetch-features|fetch-data|flow-presets|snapshots|options-state|options-set|sync-status) ;;
+  smart-playlist)
+    sp_needs_lock=0
+    for sp_arg in "$@"; do
+      if [ "$sp_arg" = "--apply" ]; then
+        sp_needs_lock=1
+        break
+      fi
+    done
+    if [ "$sp_needs_lock" = "1" ]; then
+      if ! acquire_lock "run.sh $CMD"; then
+        echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
+        printf '%s run.sh %s refused: another run holds the lock (%s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$CMD" "$LOCK_HOLDER" >> "$LOG"
+        exit 3
+      fi
+    fi
+    ;;
   *)
     if ! acquire_lock "run.sh $CMD"; then
       echo "Another SeTeR run is in progress: $LOCK_HOLDER. Nothing was changed; try again when it finishes." >&2
@@ -1682,13 +1733,16 @@ if [ "$CMD" = "daily" ]; then
   # validation below (non-numeric reads as 0, over 40 clamps to
   # 40) covers a hand-edited file.
   load_probe_max_age() {
-    local dir val
+    local dir val=""
     if [ -n "${SETER_PROBE_MAX_AGE_HOURS:-}" ]; then
       return 0
     fi
     dir="${SETER_AI_DIR:-$HOME/Documents/SeTeRShuffle}"
     if [ -f "$dir/probe-max-age-hours" ]; then
-      val="$(head -n 1 "$dir/probe-max-age-hours" 2>/dev/null | tr -d ' \t\r\n')"
+      IFS= read -r val < "$dir/probe-max-age-hours" 2>/dev/null || [ -n "${val:-}" ] || return 0
+      val="${val// /}"
+      val="${val//$'\t'/}"
+      val="${val//$'\r'/}"
       case "$val" in
         ''|*[!0-9]*) return 0 ;;
       esac
@@ -1715,33 +1769,50 @@ if [ "$CMD" = "daily" ]; then
   # settings: daily and menu can never disagree about which
   # playlist Flow reads from or writes to.
   load_flow_settings() {
-    local dir val lower trimmed
+    local dir val="" lower trimmed
     dir="${SETER_AI_DIR:-$HOME/Documents/SeTeRShuffle}"
     if [ -n "${SETER_FLOW_SOURCE:-}" ]; then
       val="$SETER_FLOW_SOURCE"
     elif [ -f "$dir/flow-source-playlist" ]; then
-      val="$(head -n 1 "$dir/flow-source-playlist" 2>/dev/null)"
+      IFS= read -r val < "$dir/flow-source-playlist" 2>/dev/null || [ -n "${val:-}" ] || val="library"
       val="${val%$'\r'}"
-      val="$(printf '%s' "$val" | sed 's/[[:space:]]*$//')"
+      while [ "${val%[[:space:]]}" != "$val" ]; do
+        val="${val%[[:space:]]}"
+      done
     else
       val="library"
     fi
-    lower="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r')"
+    case "$val" in
+      library|LIBRARY|Library) lower="library" ;;
+      *)
+        lower="${val// /}"
+        lower="${lower//$'\t'/}"
+        lower="${lower//$'\r'/}"
+        if [ -n "$lower" ]; then
+          lower="$(printf '%s' "$lower" | tr '[:upper:]' '[:lower:]')"
+        fi
+        ;;
+    esac
     if [ -z "$lower" ] || [ "$lower" = "library" ]; then
       export SETER_FLOW_SOURCE="library"
     else
       export SETER_FLOW_SOURCE="$val"
     fi
+    val=""
     if [ -n "${SETER_FLOW_TARGET:-}" ]; then
       val="$SETER_FLOW_TARGET"
     elif [ -f "$dir/flow-target-playlist" ]; then
-      val="$(head -n 1 "$dir/flow-target-playlist" 2>/dev/null)"
+      IFS= read -r val < "$dir/flow-target-playlist" 2>/dev/null || [ -n "${val:-}" ] || val="SeTeR Flow"
       val="${val%$'\r'}"
-      val="$(printf '%s' "$val" | sed 's/[[:space:]]*$//')"
+      while [ "${val%[[:space:]]}" != "$val" ]; do
+        val="${val%[[:space:]]}"
+      done
     else
       val="SeTeR Flow"
     fi
-    trimmed="$(printf '%s' "$val" | tr -d ' \t\r')"
+    trimmed="${val// /}"
+    trimmed="${trimmed//$'\t'/}"
+    trimmed="${trimmed//$'\r'/}"
     if [ -n "$trimmed" ]; then
       export SETER_FLOW_TARGET="$val"
     else
@@ -1942,7 +2013,7 @@ if [ "$CMD" = "daily" ]; then
     if ! osascript "$BRIDGE/dump-library.applescript" "$DUMP" 2>&1 | tee -a "$LOG"; then
       daily_die "library dump for the daily manifest failed"
     fi
-    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m seter_shuffle.cli library-manifest --library "$DUMP" --out "$MANIFEST" >> "$LOG" 2>&1 \
+    run_py seter_shuffle.cli library-manifest --library "$DUMP" --out "$MANIFEST" >> "$LOG" 2>&1 \
       || daily_die "library manifest write failed"
     log "daily manifest written: $MANIFEST"
     find "$BACKUP_DIR" -name 'library-manifest-*.tsv' -mtime +14 -delete 2>/dev/null || true
@@ -2007,6 +2078,14 @@ fi
 # launchctl check is Mac-only: where launchctl is missing or
 # `launchctl list` fails, it says so instead of failing.
 if [ "$CMD" = "daily-status" ]; then
+  if [ -f "$ROOT/seter_shuffle/state_reports.py" ]; then
+    run_py seter_shuffle.state_reports daily-status \
+      --state-dir "$STATE" \
+      --ai-dir "$(options_dir)" \
+      --root "$ROOT" \
+      --launchagents-dir "${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
+    exit 0
+  fi
   DAILY_PLIST_DIR="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
   DAILY_PLIST_PATH="$DAILY_PLIST_DIR/com.seter.python.daily.plist"
   echo "install dir: $ROOT"
@@ -2030,9 +2109,10 @@ if [ "$CMD" = "daily-status" ]; then
     echo "daily script: unknown"
     echo "daily playlist: unknown"
   fi
-  if ! command -v launchctl >/dev/null 2>&1; then
+  LAUNCHCTL_BIN="${SETER_LAUNCHCTL_BIN:-launchctl}"
+  if ! command -v "$LAUNCHCTL_BIN" >/dev/null 2>&1; then
     echo "daily job loaded: cannot check on this system (no launchctl)"
-  elif launchctl_out="$(launchctl list 2>/dev/null)"; then
+  elif launchctl_out="$("$LAUNCHCTL_BIN" list 2>/dev/null)"; then
     if printf '%s\n' "$launchctl_out" | grep -q 'com\.seter\.python\.daily'; then
       echo "daily job loaded: yes"
     else
@@ -2105,41 +2185,19 @@ fi
 # the command.
 if [ "$CMD" = "sync-status" ]; then
   log "sync-status (no Music changes)"
-  "$PY" -m seter_shuffle.sync_progress --once --bridge "$BRIDGE/sync-status.applescript" || true
+  run_py seter_shuffle.sync_progress --once --bridge "$BRIDGE/sync-status.applescript" || true
   log "sync-status done; nothing was applied"
   exit 0
 fi
 # ---- end sync-status ----------------------------------------------------
 
-# ---- options page plumbing (exp-2026-12-04) ---------------------------
-# The Options page is the same 25 settings as the terminal Options
-# submenu, as an HTML page with real buttons, toggles, dropdowns
-# and number inputs, served on 127.0.0.1 only by
-# seter_shuffle/options_page.py (standard library only, no
-# internet). The page never reads or writes a settings file
-# itself: it goes through options-state (read all settings as
-# one JSON object) and options-set (apply one validated change),
-# which use the same getters, validators and setters the menu
-# uses, so the page and the menu can never disagree about a
-# value, a range, or an environment override. Both print only
-# their result on stdout (the python line at startup already
-# goes to the log file only for them), so the page can parse
-# them. options-state and options-set take no lock: they only
-# touch settings files, which the setters already write
-# atomically (mktemp + mv), and the menu writes the same files
-# without a lock either. They never touch Music.
-#
-# JSON-escape one string for options-state output (no
-# surrounding quotes): backslash, double quote, newline, CR, tab.
-# Playlist names are the only values that can carry quotes; a
-# name with a newline cannot reach here (the getters read one
-# line), so the five escapes cover every real value.
+# ---- options state / set plumbing (exp-2026-12-04) --------------------
+# Machine-readable options plumbing backed by seter_shuffle.options so
+# scripts and parity tests use the same getters, validators, and
+# setters the terminal Options menu uses.
 options_state() {
   (
     local _m
-    if [ -n "${ROOT:-}" ]; then
-      cd "$ROOT" || exit 1
-    fi
     for _m in $(compgen -v OPTIONS_ || true); do
       case "$_m" in
         OPTIONS_*_ENV_SET)
@@ -2147,16 +2205,13 @@ options_state() {
           ;;
       esac
     done
-    exec "${PY:-python3}" -m seter_shuffle.options state
+    SETER_PKG_ROOT="${ROOT:-.}" exec "${PY:-python3}" -c 'import os, runpy, sys; root = os.environ.pop("SETER_PKG_ROOT", ""); root and sys.path.insert(0, root); mod = sys.argv.pop(1); sys.argv[0] = mod; runpy.run_module(mod, run_name="__main__", alter_sys=True)' seter_shuffle.options state
   )
 }
 
 options_set() {
   (
     local _m
-    if [ -n "${ROOT:-}" ]; then
-      cd "$ROOT" || exit 1
-    fi
     for _m in $(compgen -v OPTIONS_ || true); do
       case "$_m" in
         OPTIONS_*_ENV_SET)
@@ -2164,24 +2219,7 @@ options_set() {
           ;;
       esac
     done
-    exec "${PY:-python3}" -m seter_shuffle.options set "${1:-}" "${2:-}"
-  )
-}
-
-options_page_overrides_json() {
-  (
-    local _m
-    if [ -n "${ROOT:-}" ]; then
-      cd "$ROOT" || exit 1
-    fi
-    for _m in $(compgen -v OPTIONS_ || true); do
-      case "$_m" in
-        OPTIONS_*_ENV_SET)
-          if [ -n "${!_m:-}" ]; then export "$_m"; fi
-          ;;
-      esac
-    done
-    exec "${PY:-python3}" -m seter_shuffle.options overrides
+    SETER_PKG_ROOT="${ROOT:-.}" exec "${PY:-python3}" -c 'import os, runpy, sys; root = os.environ.pop("SETER_PKG_ROOT", ""); root and sys.path.insert(0, root); mod = sys.argv.pop(1); sys.argv[0] = mod; runpy.run_module(mod, run_name="__main__", alter_sys=True)' seter_shuffle.options set "${1:-}" "${2:-}"
   )
 }
 
@@ -2197,47 +2235,7 @@ if [ "$CMD" = "options-set" ]; then
     exit 1
   fi
 fi
-
-if [ "$CMD" = "options-page" ]; then
-  # First free port from the requested one upward (default
-  # 8901, or SETER_OPTIONS_PAGE_PORT): the server itself would
-  # fail on a busy port, but failing here prints a plain
-  # message instead of a traceback.
-  OPTIONS_PAGE_PORT="${2:-${SETER_OPTIONS_PAGE_PORT:-8901}}"
-  case "$OPTIONS_PAGE_PORT" in
-    ''|*[!0-9]*) OPTIONS_PAGE_PORT=8901 ;;
-  esac
-  if [ "$OPTIONS_PAGE_PORT" -lt 1 ] || [ "$OPTIONS_PAGE_PORT" -gt 65535 ]; then
-    OPTIONS_PAGE_PORT=8901
-  fi
-  OPTIONS_PAGE_TRIES=0
-  while [ "$OPTIONS_PAGE_TRIES" -lt 10 ]; do
-    if "$PY" -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1]))); s.close()' "$OPTIONS_PAGE_PORT" 2>/dev/null; then
-      break
-    fi
-    OPTIONS_PAGE_PORT=$((OPTIONS_PAGE_PORT + 1))
-    if [ "$OPTIONS_PAGE_PORT" -gt 65535 ]; then
-      OPTIONS_PAGE_PORT=8901
-    fi
-    OPTIONS_PAGE_TRIES=$((OPTIONS_PAGE_TRIES + 1))
-  done
-  if [ "$OPTIONS_PAGE_TRIES" -ge 10 ]; then
-    echo "could not find a free port for the options page (tried 10 from the requested port)." >&2
-    exit 1
-  fi
-  export SETER_OPTIONS_PAGE_OVERRIDES="$(options_page_overrides_json)"
-  printf 'Options page: http://127.0.0.1:%s/\n' "$OPTIONS_PAGE_PORT"
-  printf 'Changes save as you make them. Stop the server with Ctrl-C.\n'
-  if command -v open >/dev/null 2>&1; then
-    open "http://127.0.0.1:$OPTIONS_PAGE_PORT/" >/dev/null 2>&1 || true
-  fi
-  if "$PY" -m seter_shuffle.options_page --port "$OPTIONS_PAGE_PORT"; then
-    exit 0
-  else
-    exit 1
-  fi
-fi
-# ---- end options page plumbing ----------------------------------------
+# ---- end options state / set plumbing ---------------------------------
 
 # ---- organize (exp-2026-11-26.1) ---------------------------------------
 # Move loose *.bak-YYYYMMDD-HHMMSS files left by older installs into
@@ -2323,6 +2321,14 @@ describe_backup_file() {
 
 if [ "$CMD" = "backups" ]; then
   PLAYLIST="${2:-}"
+  if [ -f "$ROOT/seter_shuffle/state_reports.py" ]; then
+    if [ -n "$PLAYLIST" ]; then
+      run_py seter_shuffle.state_reports backups --state-dir "$STATE" "$PLAYLIST"
+    else
+      run_py seter_shuffle.state_reports backups --state-dir "$STATE"
+    fi
+    exit 0
+  fi
   if [ -n "$PLAYLIST" ]; then
     BACKUP="$(backup_path_for "$PLAYLIST")"
     echo "backups for $PLAYLIST:"
@@ -2801,18 +2807,19 @@ menu_options() {
               ;;
           esac
         done
-        export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+        _opt_state="${STATE:-${SETER_STATE_DIR:-$HOME/Library/Logs/seter-shuffle-python}}"
+        _opt_agents="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
         if [ -t 1 ]; then
           if [ -n "$filter_query" ]; then
-            exec "$PY" -m seter_shuffle.terminal_ui options --color --filter "$filter_query"
+            run_py seter_shuffle.terminal_ui options --color --filter "$filter_query" --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
           else
-            exec "$PY" -m seter_shuffle.terminal_ui options --color
+            run_py seter_shuffle.terminal_ui options --color --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
           fi
         else
           if [ -n "$filter_query" ]; then
-            exec "$PY" -m seter_shuffle.terminal_ui options --filter "$filter_query"
+            run_py seter_shuffle.terminal_ui options --filter "$filter_query" --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
           else
-            exec "$PY" -m seter_shuffle.terminal_ui options
+            run_py seter_shuffle.terminal_ui options --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
           fi
         fi
       ); then
@@ -2940,7 +2947,8 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  23) Toggle post-daily sync bar${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  24) Toggle daily job self-heal${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  25) Set sync bar timeout (60-7200 seconds)${C_RESET:-}"
-    printf '%s\n' "${C_DIM:-}  f <word> filter · a show all · r <#> reset default${C_RESET:-}"
+    printf '%s\n' "${C_DIM:-}  f <word> filter · a show all · r <#> reset default · ? <#> explain option${C_RESET:-}"
+    printf '%s\n' "${C_BOLD_CYAN:-}  p) Probe sort-mapping (one or all yellow/red)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
     fi
     printf 'Choice: '
@@ -3182,11 +3190,80 @@ menu_options() {
           *) echo "invalid option number: $reset_num (try r 1-25 to reset a setting, or f <word> to filter)" ;;
         esac
         ;;
+      \?|\?\ *|h|H|help\ *)
+        local qnum=""
+        if [ "$choice" = "?" ] || [ "$choice" = "h" ] || [ "$choice" = "H" ]; then
+          printf 'Explain which option (1-25, blank to cancel): '
+          read -r qnum || return 0
+        else
+          qnum="${choice#* }"
+        fi
+        qnum="$(printf '%s' "$qnum" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        if [ -n "$qnum" ]; then
+          if [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] && [ -f "$ROOT/seter_shuffle/terminal_ui.py" ]; then
+            run_py seter_shuffle.terminal_ui explain "$qnum" || true
+          else
+            echo "option explanations require the full Python package."
+          fi
+        fi
+        ;;
+      p|P)
+        if [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] && [ -f "$ROOT/seter_shuffle/state_reports.py" ]; then
+          local _sp_state _sp_agents _sp_lines _sp_line _sp_idx _sp_pick _sp_target _sp_yr
+          _sp_state="${STATE:-${SETER_STATE_DIR:-$HOME/Library/Logs/seter-shuffle-python}}"
+          _sp_agents="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
+          _sp_lines="$(SETER_PKG_ROOT="$ROOT" "$PY" -c 'import os, sys; sys.path.insert(0, os.environ["SETER_PKG_ROOT"]); from pathlib import Path; from seter_shuffle.state_reports import selfprobe_statuses, format_selfprobe_statuses; rows = selfprobe_statuses(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])); fmt = format_selfprobe_statuses(rows, use_color=False); [print("%s\t%s\t%s" % (r["status"], r["target"], f)) for r, f in zip(rows, fmt)]' "$_sp_state" "$(options_dir)" "$_sp_agents" 2>/dev/null || true)"
+          if [ -z "$_sp_lines" ]; then
+            echo "No tracked playlists found."
+          else
+            printf '\nSort-mapping probe targets:\n'
+            _sp_idx=0
+            while IFS=$'\t' read -r _sp_st _sp_tgt _sp_disp; do
+              _sp_idx=$((_sp_idx + 1))
+              printf '  %s) %s\n' "$_sp_idx" "$_sp_disp"
+            done <<EOF
+$_sp_lines
+EOF
+            printf '  A) Probe all yellow/red\n  0) Cancel\nChoice: '
+            read -r _sp_pick || return 0
+            case "$_sp_pick" in
+              0|q|quit|'') ;;
+              a|A)
+                _sp_yr=0
+                while IFS=$'\t' read -r _sp_st _sp_tgt _sp_disp; do
+                  if [ "$_sp_st" = "yellow" ] || [ "$_sp_st" = "red" ]; then
+                    _sp_yr=$((_sp_yr + 1))
+                    bash "$ROOT/run.sh" selfprobe "$_sp_tgt" || { echo "selfprobe failed for $_sp_tgt; stopping."; break; }
+                  fi
+                done <<EOF
+$_sp_lines
+EOF
+                if [ "$_sp_yr" -eq 0 ]; then
+                  echo "All tracked playlists are GREEN; nothing to probe."
+                fi
+                ;;
+              *[!0-9]*)
+                echo "unknown probe choice: $_sp_pick"
+                ;;
+              *)
+                if [ "$_sp_pick" -ge 1 ] && [ "$_sp_pick" -le "$_sp_idx" ]; then
+                  _sp_target="$(printf '%s\n' "$_sp_lines" | sed -n "${_sp_pick}p" | cut -f2)"
+                  bash "$ROOT/run.sh" selfprobe "$_sp_target" || true
+                else
+                  echo "number $_sp_pick is out of range."
+                fi
+                ;;
+            esac
+          fi
+        else
+          echo "selfprobe target list requires the full Python package."
+        fi
+        ;;
       0|q|quit)
         return 0
         ;;
       *)
-        echo "unknown choice: $choice (try 1-25 to edit, f <word> to filter, r <#> to reset, a to show all, or 0 to go back)"
+        echo "unknown choice: $choice (try 1-25 to edit, f <word> to filter, r <#> to reset, ? <#> to explain, p to probe, a to show all, or 0 to go back)"
         ;;
     esac
   done
@@ -3213,21 +3290,206 @@ menu_options() {
 print_menu_status_header() {
   if [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] && [ -f "$ROOT/seter_shuffle/terminal_ui.py" ]; then
     (
-      export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+      _hdr_state="${STATE:-${SETER_STATE_DIR:-$HOME/Library/Logs/seter-shuffle-python}}"
+      _hdr_agents="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
       if [ -t 1 ]; then
-        exec "$PY" -m seter_shuffle.terminal_ui header --color --state-dir "${STATE:-}" --ai-dir "$(options_dir)" --root "$ROOT"
+        run_py seter_shuffle.terminal_ui header --color --state-dir "$_hdr_state" --ai-dir "$(options_dir)" --root "$ROOT" --launchagents-dir "$_hdr_agents"
       else
-        exec "$PY" -m seter_shuffle.terminal_ui header --state-dir "${STATE:-}" --ai-dir "$(options_dir)" --root "$ROOT"
+        run_py seter_shuffle.terminal_ui header --state-dir "$_hdr_state" --ai-dir "$(options_dir)" --root "$ROOT" --launchagents-dir "$_hdr_agents"
       fi
     ) || true
   fi
+}
+
+smart_playlist_warn_if_missing() {
+  local target="$1" list_file="" is_temp=0
+  if [ -n "${SETER_MENU_LIST_FILE:-}" ] && [ -f "${SETER_MENU_LIST_FILE:-}" ]; then
+    list_file="$SETER_MENU_LIST_FILE"
+  else
+    list_file="$(mktemp)"
+    is_temp=1
+    if ! osascript "$BRIDGE/list-playlists.applescript" > "$list_file" 2>/dev/null; then
+      rm -f "$list_file"
+      return 0
+    fi
+  fi
+  if [ -s "$list_file" ] && ! grep -Fxq -- "$target" "$list_file" 2>/dev/null; then
+    echo "WARNING: playlist '$target' does not exist yet in Music."
+    echo "  selfprobe requires an existing playlist before apply."
+    echo "  Create '$target' in Music first, or pass --playlist to target an existing playlist."
+  fi
+  if [ "$is_temp" = "1" ]; then
+    rm -f "$list_file"
+  fi
+  return 0
+}
+
+menu_flow_presets() {
+  local pchoice pname
+  while true; do
+    printf '\n'
+    run_py seter_shuffle.presets list --ai-dir "$(options_dir)" || true
+    printf '\nFlow presets:\n  1) Activate preset (saves baseline)\n  2) Save current Flow settings as custom preset\n  3) Restore saved baseline\n  4) Delete custom preset\n  5) Run Flow preview with a preset (no disk change)\n  0) Back\nChoice: '
+    read -r pchoice || return 0
+    case "$pchoice" in
+      1)
+        printf 'Preset name to activate: '
+        read -r pname || return 0
+        [ -n "$pname" ] && run_py seter_shuffle.presets activate "$pname" --ai-dir "$(options_dir)" || true
+        load_persisted_options
+        ;;
+      2)
+        printf 'Name for new custom preset: '
+        read -r pname || return 0
+        [ -n "$pname" ] && run_py seter_shuffle.presets save "$pname" --ai-dir "$(options_dir)" || true
+        ;;
+      3)
+        run_py seter_shuffle.presets baseline --ai-dir "$(options_dir)" || true
+        load_persisted_options
+        ;;
+      4)
+        printf 'Custom preset name to delete: '
+        read -r pname || return 0
+        [ -n "$pname" ] && run_py seter_shuffle.presets delete "$pname" --ai-dir "$(options_dir)" || true
+        ;;
+      5)
+        printf 'Preset name for Flow preview: '
+        read -r pname || return 0
+        if [ -n "$pname" ]; then
+          bash "$ROOT/run.sh" flowPreview --preset "$pname" --why || notify "SeTeR Shuffle: flow preview failed"
+        fi
+        ;;
+      0|q|quit) return 0 ;;
+      *) echo "unknown choice: $pchoice" ;;
+    esac
+  done
+}
+
+menu_smart_playlist() {
+  local schoice stheme svibe ssize starget spath sconfirm key_ready key_input
+  while true; do
+    printf '\nSmart Vibe Playlist (LLM, preview before apply):\n'
+    printf '  1) Generate with Gemini API key\n'
+    printf '  2) Export zero-key prompt (paste into any LLM)\n'
+    printf '  3) Import & preview LLM JSON reply\n'
+    printf '  4) List built-in vibe themes\n'
+    printf '  0) Back\n'
+    printf 'Choice: '
+    read -r schoice || return 0
+    case "$schoice" in
+      1)
+        printf 'Theme (hype/chill/focus/late-night/feel-good/workout, blank for custom): '
+        read -r stheme || return 0
+        svibe=""
+        if [ -z "$stheme" ]; then
+          printf 'Custom vibe description: '
+          read -r svibe || return 0
+        fi
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
+        key_ready=0
+        if [ -n "${SETER_GEMINI_API_KEY:-}" ] || [ -n "${GEMINI_API_KEY:-}" ] || [ -f "$(options_dir)/gemini-api-key" ]; then
+          key_ready=1
+        fi
+        if [ "$key_ready" = "0" ]; then
+          echo "No Gemini API key found (SETER_GEMINI_API_KEY / GEMINI_API_KEY / $(options_dir)/gemini-api-key)."
+          printf 'Paste Gemini API key to save (mode 0600, blank to cancel and use export-prompt instead): '
+          read -r -s key_input || return 0
+          printf '\n'
+          if [ -z "$key_input" ]; then
+            echo "Tip: use choice 2) Export zero-key prompt for key-free workflow."
+            continue
+          fi
+          SETER_GEMINI_SAVE_TMP="$key_input" SETER_PKG_ROOT="$ROOT" "$PY" -c 'import os, sys; sys.path.insert(0, os.environ["SETER_PKG_ROOT"]); from seter_shuffle.smart_playlists import save_gemini_api_key; p = save_gemini_api_key(os.environ.pop("SETER_GEMINI_SAVE_TMP"), sys.argv[1]); print("Saved Gemini API key (0600) to %s" % p)' "$(options_dir)"
+          key_input=""
+        fi
+        printf 'Target playlist (blank for SeTeR default, P to pick existing): '
+        read -r starget || return 0
+        if [ "$starget" = "p" ] || [ "$starget" = "P" ]; then
+          menu_pick_playlist smart-target
+          starget="$MENU_PICKED"
+        fi
+        set -- generate
+        [ -n "$stheme" ] && set -- "$@" --theme "$stheme"
+        [ -n "$svibe" ] && set -- "$@" --vibe "$svibe"
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        [ -n "$starget" ] && set -- "$@" --playlist "$starget"
+        if bash "$ROOT/run.sh" smart-playlist "$@"; then
+          printf 'Apply this playlist to Music? [y/N]: '
+          read -r sconfirm || return 0
+          case "$sconfirm" in
+            y|Y|yes|YES)
+              bash "$ROOT/run.sh" smart-playlist "$@" --apply || notify "SeTeR Shuffle: smart-playlist apply failed"
+              ;;
+          esac
+        else
+          notify "SeTeR Shuffle: smart-playlist generate failed"
+        fi
+        ;;
+      2)
+        printf 'Theme (hype/chill/focus/late-night/feel-good/workout, blank for custom): '
+        read -r stheme || return 0
+        svibe=""
+        if [ -z "$stheme" ]; then
+          printf 'Custom vibe description: '
+          read -r svibe || return 0
+        fi
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
+        spath="$STATE/smart-vibe-prompt-${stheme:-custom}.txt"
+        set -- export-prompt --out "$spath"
+        [ -n "$stheme" ] && set -- "$@" --theme "$stheme"
+        [ -n "$svibe" ] && set -- "$@" --vibe "$svibe"
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        if bash "$ROOT/run.sh" smart-playlist "$@"; then
+          if command -v pbcopy >/dev/null 2>&1 && [ -f "$spath" ]; then
+            pbcopy < "$spath" 2>/dev/null && echo "Copied prompt to clipboard." || true
+          fi
+        else
+          notify "SeTeR Shuffle: smart-playlist export failed"
+        fi
+        ;;
+      3)
+        printf 'Path to LLM JSON reply file: '
+        read -r spath || return 0
+        [ -n "$spath" ] || { echo "import needs a file path."; continue; }
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
+        printf 'Target playlist (blank for reply title, P to pick existing): '
+        read -r starget || return 0
+        if [ "$starget" = "p" ] || [ "$starget" = "P" ]; then
+          menu_pick_playlist smart-target
+          starget="$MENU_PICKED"
+        fi
+        set -- import --input "$spath"
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        [ -n "$starget" ] && set -- "$@" --playlist "$starget"
+        if bash "$ROOT/run.sh" smart-playlist "$@"; then
+          printf 'Apply this playlist to Music? [y/N]: '
+          read -r sconfirm || return 0
+          case "$sconfirm" in
+            y|Y|yes|YES)
+              bash "$ROOT/run.sh" smart-playlist "$@" --apply || notify "SeTeR Shuffle: smart-playlist apply failed"
+              ;;
+          esac
+        else
+          notify "SeTeR Shuffle: smart-playlist import failed"
+        fi
+        ;;
+      4)
+        bash "$ROOT/run.sh" smart-playlist themes || true
+        ;;
+      0|q|quit) return 0 ;;
+      *) echo "unknown choice: $schoice" ;;
+    esac
+  done
 }
 
 if [ "$CMD" = "menu" ]; then
   while true; do
     print_banner
     print_menu_status_header
-    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
       "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  2) Rediscover${C_RESET:-}" \
@@ -3237,12 +3499,15 @@ if [ "$CMD" = "menu" ]; then
       "${C_BOLD_CYAN:-}  6) Flow preview${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  7) Audit${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  8) Options${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  9) Fetch song overviews (for AI tagging)${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  10) Options in browser${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  11) Check iCloud sync status${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  12) Fetch measured features (ReccoBeats / Previews / Deezer)${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  13) Song data quality report${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  14) Inspect source disagreements (>25pt)${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  9) Fetch song data (features & overviews)${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  10) Check iCloud sync status${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  11) Song data quality report${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  12) Inspect source disagreements (>25pt)${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  13) Duplicate & metadata hygiene advisor${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  14) Flow presets${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  15) Browse snapshot history${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  16) Smart vibe playlist (LLM)${C_RESET:-}" \
+      "${C_BOLD_CYAN:-}  17) Daily health status${C_RESET:-}" \
       "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
     printf 'Choice: '
     read -r choice || exit 0
@@ -3300,7 +3565,12 @@ if [ "$CMD" = "menu" ]; then
         bash "$ROOT/run.sh" flow || notify "SeTeR Shuffle: flow failed"
         ;;
       6)
-        bash "$ROOT/run.sh" flowPreview || notify "SeTeR Shuffle: flow preview failed"
+        printf 'Explain picks & show full arc chart (--why)? [y/N]: '
+        read -r fwhy || exit 0
+        case "$fwhy" in
+          y|Y|yes|YES) bash "$ROOT/run.sh" flowPreview --why || notify "SeTeR Shuffle: flow preview failed" ;;
+          *) bash "$ROOT/run.sh" flowPreview || notify "SeTeR Shuffle: flow preview failed" ;;
+        esac
         ;;
       7)
         bash "$ROOT/run.sh" audit || notify "SeTeR Shuffle: audit failed"
@@ -3309,45 +3579,53 @@ if [ "$CMD" = "menu" ]; then
         menu_options
         ;;
       9)
-        bash "$ROOT/run.sh" fetch-overviews || notify "SeTeR Shuffle: fetch overviews failed"
-        ;;
-      10)
-        bash "$ROOT/run.sh" options-page || notify "SeTeR Shuffle: options page failed"
-        ;;
-      11)
-        bash "$ROOT/run.sh" sync-status || notify "SeTeR Shuffle: sync status check failed"
-        ;;
-      12)
-        printf '\n%s\n  1) ReccoBeats + Apple previews (default)\n  2) ReccoBeats only (fast, via Spotify cache)\n  3) Apple previews only (~20/min)\n  4) Deezer panel only (bpm/gain, no energy vote)\n  0) Back\nChoice: ' "${C_BOLD:-}Fetch measured features (read-only for Music)${C_RESET:-}"
+        printf '\n%s\n  Read-only for Music: changes no playlists.\n  1) All recommended (ReccoBeats + Apple previews + Song overviews)\n  2) Measured features only (ReccoBeats + Apple previews)\n  3) ReccoBeats only (fast, via Spotify cache)\n  4) Apple previews only (~20/min, Deezer fallback)\n  5) Deezer panel only (bpm/gain, zero energy vote — before Jan 2027 sunset)\n  6) Song overviews only (Wikipedia + MusicBrainz)\n  0) Back\nChoice: ' "${C_BOLD:-}Fetch song data (features & overviews)${C_RESET:-}"
         read -r fchoice || exit 0
         case "$fchoice" in
-          1|2|3|4)
+          1|2|3|4|5|6)
             printf 'Limit per source (blank for all): '
             read -r flim || exit 0
             case "$fchoice" in
-              1)
-                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features "$flim" || notify "SeTeR Shuffle: fetch features failed"; else bash "$ROOT/run.sh" fetch-features || notify "SeTeR Shuffle: fetch features failed"; fi
-                ;;
-              2)
-                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features --source reccobeats --limit "$flim" || notify "SeTeR Shuffle: ReccoBeats fetch failed"; else bash "$ROOT/run.sh" fetch-features --source reccobeats || notify "SeTeR Shuffle: ReccoBeats fetch failed"; fi
-                ;;
-              3)
-                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features --source preview --limit "$flim" || notify "SeTeR Shuffle: preview fetch failed"; else bash "$ROOT/run.sh" fetch-features --source preview || notify "SeTeR Shuffle: preview fetch failed"; fi
-                ;;
-              4)
-                if [ -n "$flim" ]; then bash "$ROOT/run.sh" fetch-features deezer "$flim" || notify "SeTeR Shuffle: Deezer fetch failed"; else bash "$ROOT/run.sh" fetch-features deezer || notify "SeTeR Shuffle: Deezer fetch failed"; fi
-                ;;
+              1) fsrc="recommended" ;;
+              2) fsrc="features" ;;
+              3) fsrc="reccobeats" ;;
+              4) fsrc="preview" ;;
+              5) fsrc="deezer" ;;
+              6) fsrc="overviews" ;;
             esac
+            if [ -n "$flim" ]; then
+              bash "$ROOT/run.sh" fetch-data "$fsrc" "$flim" || notify "SeTeR Shuffle: fetch data failed"
+            else
+              bash "$ROOT/run.sh" fetch-data "$fsrc" || notify "SeTeR Shuffle: fetch data failed"
+            fi
             ;;
           0|q|quit) ;;
           *) echo "unknown choice: $fchoice" ;;
         esac
         ;;
-      13)
+      10)
+        bash "$ROOT/run.sh" sync-status || notify "SeTeR Shuffle: sync status check failed"
+        ;;
+      11)
         bash "$ROOT/run.sh" data-quality || notify "SeTeR Shuffle: data quality report failed"
         ;;
-      14)
+      12)
         bash "$ROOT/run.sh" data-quality --disagreements || notify "SeTeR Shuffle: disagreement inspector failed"
+        ;;
+      13)
+        bash "$ROOT/run.sh" hygiene || notify "SeTeR Shuffle: hygiene advisor failed"
+        ;;
+      14)
+        menu_flow_presets
+        ;;
+      15)
+        bash "$ROOT/run.sh" snapshots || notify "SeTeR Shuffle: snapshot browser failed"
+        ;;
+      16)
+        menu_smart_playlist
+        ;;
+      17)
+        bash "$ROOT/run.sh" daily-status || notify "SeTeR Shuffle: daily status failed"
         ;;
       0|q|quit)
         exit 0
@@ -3357,6 +3635,23 @@ if [ "$CMD" = "menu" ]; then
         ;;
     esac
   done
+fi
+
+if [ "$CMD" = "flow-presets" ]; then
+  shift
+  run_py seter_shuffle.presets --ai-dir "$(options_dir)" "$@"
+  exit $?
+fi
+
+if [ "$CMD" = "snapshots" ]; then
+  shift
+  run_py seter_shuffle.snapshots --state-dir "$STATE" --backup-dir "${SETER_BACKUP_DIR:-$ROOT/backups}" "$@"
+  exit $?
+fi
+
+if [ "$CMD" = "smart-playlist" ] && [ "${2:-}" = "themes" ]; then
+  run_py seter_shuffle.cli smart-playlist themes
+  exit $?
 fi
 
 # Sort-probe command: measure the mapping FOR ONE TARGET. Since .5
@@ -3551,6 +3846,7 @@ if [ "$CMD" = "restore" ]; then
   step "restore $PLAYLIST" osascript "$BRIDGE/restore-original.applescript" "$PLAYLIST" "$BACKUP" "$MAPPING" || { notify "SeTeR Shuffle: restore failed for $PLAYLIST"; exit 1; }
   log "restore done"
   notify "SeTeR Shuffle: restore done for $PLAYLIST"
+  maybe_post_apply_sync_bar
   exit 0
 fi
 
@@ -3647,8 +3943,6 @@ else
   step "dump library" osascript "$BRIDGE/dump-library.applescript" "$DUMP" || exit 1
 fi
 
-export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-
 # Validate an order, then apply it, with restore-on-failure. The
 # bridge also validates and verifies on its own side; this function
 # is the runner's half: catch a bad order before Music is touched,
@@ -3712,7 +4006,7 @@ apply_order_mapped() {
   if [ "$mode" = "shuffle" ] && [ -z "${SOURCE_PLAYLIST:-}" ] && [ -n "${SHUFFLE_SIZE:-}" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
     validate_mode="shuffle-size"
   fi
-  step "validate order ($mode) for $target" "$PY" -m seter_shuffle.cli validate-order --library "$DUMP" --order-txt "$ORDER_TXT" --order-json "$ORDER" --mode "$validate_mode" --dedupe-match "$DEDUPE_MATCH" || return 1
+  step "validate order ($mode) for $target" run_py seter_shuffle.cli validate-order --library "$DUMP" --order-txt "$ORDER_TXT" --order-json "$ORDER" --mode "$validate_mode" --dedupe-match "$DEDUPE_MATCH" || return 1
   log "GATE: order validated for $target"
   # Duplicate allowance: "1" only for a one-playlist shuffle whose
   # dump itself repeats an ID (duplicate playlist entries, preserved
@@ -3733,12 +4027,13 @@ apply_order_mapped() {
   # library-size check still applies in both cases.
   allow_dupes="0"
   lib_songs=""
+  dump_info="$("$PY" -c 'import json, sys; d = json.load(open(sys.argv[1])); ids = [t["persistent_id"] for t in d["tracks"]]; print("%d %d" % (1 if len(ids) != len(set(ids)) else 0, len(ids)))' "$DUMP" 2>/dev/null)" || { log "GATE FAILED: could not count songs in dump"; return 1; }
   if [ -n "${SOURCE_PLAYLIST:-}" ]; then
-    if "$PY" -c 'import json,sys; from collections import Counter; d=json.load(open(sys.argv[1])); ids=[t["persistent_id"] for t in d["tracks"]]; sys.exit(0 if len(ids) != len(set(ids)) else 1)' "$DUMP" 2>/dev/null; then
+    if [ "${dump_info%% *}" = "1" ]; then
       allow_dupes="1"
     fi
   else
-    lib_songs="$("$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["tracks"]))' "$DUMP")" || { log "GATE FAILED: could not count songs in dump"; return 1; }
+    lib_songs="${dump_info#* }"
   fi
   if [ "$mode" = "dedupe" ] || [ "$mode" = "flow" ]; then
     allow_dupes="0"
@@ -3944,7 +4239,7 @@ dedupe_in_place() {
   # The bridge's own count check (snapshot count minus unique
   # count equals delete count) refuses before deleting if
   # these positions ever disagree with the dedupe order.
-  step "compute dedupe delete positions for $target" "$PY" -m seter_shuffle.cli dedupe-positions --library "$DUMP" --match "$DEDUPE_MATCH" --out "$delete_txt" || return 1
+  step "compute dedupe delete positions for $target" run_py seter_shuffle.cli dedupe-positions --library "$DUMP" --match "$DEDUPE_MATCH" --out "$delete_txt" || return 1
   if step "dedupe in place for $target" osascript "$BRIDGE/dedupe-in-place.applescript" "$target" "$ORDER_TXT" "$delete_txt" "$run_backup"; then
     if [ -f "$backup" ]; then
       cp "$backup" "$backup.prev"
@@ -3989,19 +4284,41 @@ dedupe_in_place() {
 case "$CMD" in
   audit)
     log "audit (no Music changes)"
-    step "audit" "$PY" -m seter_shuffle.cli audit --library "$DUMP" || exit 1
+    step "audit" run_py seter_shuffle.cli audit --library "$DUMP" || exit 1
     log "audit done; nothing was applied"
     ;;
   data-quality)
     if [ "${2:-}" = "--disagreements" ] || [ "${2:-}" = "disagreements" ]; then
       log "data-quality --disagreements (no Music changes)"
-      step "data-quality --disagreements" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" --disagreements || exit 1
+      step "data-quality --disagreements" run_py seter_shuffle.cli data-quality --library "$DUMP" --disagreements || exit 1
       log "data-quality --disagreements done; nothing was applied"
     else
       log "data-quality (no Music changes)"
-      step "data-quality" "$PY" -m seter_shuffle.cli data-quality --library "$DUMP" || exit 1
+      step "data-quality" run_py seter_shuffle.cli data-quality --library "$DUMP" || exit 1
       log "data-quality done; nothing was applied"
     fi
+    ;;
+  hygiene)
+    log "hygiene (no Music changes)"
+    shift
+    step "hygiene" run_py seter_shuffle.cli hygiene --library "$DUMP" "$@" || exit 1
+    log "hygiene done; nothing was applied"
+    ;;
+  fetch-data)
+    log "fetch-data (no Music changes)"
+    if [ "${2:-}" != "" ] && [ "${2#-}" != "$2" ]; then
+      shift
+      step "fetch song data" run_py seter_shuffle.cli fetch-data --library "$DUMP" "$@" || exit 1
+    else
+      fd_source="${2:-recommended}"
+      fd_limit="${3:-}"
+      if [ -n "$fd_limit" ]; then
+        step "fetch song data" run_py seter_shuffle.cli fetch-data --library "$DUMP" --source "$fd_source" --limit "$fd_limit" || exit 1
+      else
+        step "fetch song data" run_py seter_shuffle.cli fetch-data --library "$DUMP" --source "$fd_source" || exit 1
+      fi
+    fi
+    log "fetch-data done; nothing was applied"
     ;;
   fetch-features)
     # Read-only for Music (writes only song-features.json in the
@@ -4013,19 +4330,19 @@ case "$CMD" in
     if [ "${2:-}" = "deezer" ]; then
       if [ "${3:-}" != "" ] && [ "${3#-}" != "$3" ]; then
         shift 2
-        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer "$@" || exit 1
+        step "fetch deezer panel features" run_py seter_shuffle.cli fetch-features --library "$DUMP" --source deezer "$@" || exit 1
       elif [ -n "${3:-}" ]; then
-        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer --limit "$3" || exit 1
+        step "fetch deezer panel features" run_py seter_shuffle.cli fetch-features --library "$DUMP" --source deezer --limit "$3" || exit 1
       else
-        step "fetch deezer panel features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --source deezer || exit 1
+        step "fetch deezer panel features" run_py seter_shuffle.cli fetch-features --library "$DUMP" --source deezer || exit 1
       fi
     elif [ "${2:-}" != "" ] && [ "${2#-}" != "$2" ]; then
       shift
-      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" "$@" || exit 1
+      step "fetch song features" run_py seter_shuffle.cli fetch-features --library "$DUMP" "$@" || exit 1
     elif [ -n "${2:-}" ]; then
-      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" --limit "$2" || exit 1
+      step "fetch song features" run_py seter_shuffle.cli fetch-features --library "$DUMP" --limit "$2" || exit 1
     else
-      step "fetch song features" "$PY" -m seter_shuffle.cli fetch-features --library "$DUMP" || exit 1
+      step "fetch song features" run_py seter_shuffle.cli fetch-features --library "$DUMP" || exit 1
     fi
     log "fetch-features done; nothing was applied"
     ;;
@@ -4036,22 +4353,75 @@ case "$CMD" in
     # the Python CLI (argparse), which exits 2 with usage.
     log "fetch-overviews (no Music changes)"
     if [ -n "${2:-}" ]; then
-      step "fetch song overviews" "$PY" -m seter_shuffle.cli fetch-overviews --library "$DUMP" --limit "$2" || exit 1
+      step "fetch song overviews" run_py seter_shuffle.cli fetch-overviews --library "$DUMP" --limit "$2" || exit 1
     else
-      step "fetch song overviews" "$PY" -m seter_shuffle.cli fetch-overviews --library "$DUMP" || exit 1
+      step "fetch song overviews" run_py seter_shuffle.cli fetch-overviews --library "$DUMP" || exit 1
     fi
     log "fetch-overviews done; nothing was applied"
     ;;
+  smart-playlist)
+    sp_sub="${2:-generate}"
+    case "$sp_sub" in
+      themes|generate|export-prompt|import) shift 2 ;;
+      *) sp_sub="generate"; shift ;;
+    esac
+    sp_apply=0
+    sp_playlist=""
+    sp_expect_pl=0
+    sp_count=$#
+    sp_idx=0
+    while [ "$sp_idx" -lt "$sp_count" ]; do
+      sp_arg="$1"; shift
+      sp_idx=$((sp_idx + 1))
+      if [ "$sp_expect_pl" = "1" ]; then
+        sp_playlist="$sp_arg"
+        sp_expect_pl=0
+        set -- "$@" "$sp_arg"
+        continue
+      fi
+      case "$sp_arg" in
+        --apply) sp_apply=1 ;;
+        --playlist) sp_expect_pl=1; set -- "$@" "$sp_arg" ;;
+        --playlist=*) sp_playlist="${sp_arg#--playlist=}"; set -- "$@" "$sp_arg" ;;
+        *) set -- "$@" "$sp_arg" ;;
+      esac
+    done
+    if [ "$sp_sub" = "export-prompt" ]; then
+      log "smart-playlist export-prompt (no Music changes)"
+      step "smart-playlist export-prompt" run_py seter_shuffle.cli smart-playlist export-prompt --library "$DUMP" "$@" || exit 1
+      log "smart-playlist export-prompt done; nothing was applied"
+    else
+      log "smart-playlist $sp_sub (preview)"
+      step "smart-playlist $sp_sub" run_py seter_shuffle.cli smart-playlist "$sp_sub" --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" "$@" || exit 1
+      if [ "$sp_apply" = "1" ]; then
+        TARGET_PLAYLIST="$sp_playlist"
+        if [ -z "$TARGET_PLAYLIST" ] && [ -f "$ORDER" ]; then
+          TARGET_PLAYLIST="$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("playlist") or "")' "$ORDER" 2>/dev/null || true)"
+        fi
+        TARGET_PLAYLIST="${TARGET_PLAYLIST:-SeTeR Smart Vibe}"
+        smart_playlist_warn_if_missing "$TARGET_PLAYLIST"
+        ensure_mapping_for "$TARGET_PLAYLIST" || exit 1
+        apply_order "$TARGET_PLAYLIST" "flow"
+        log "smart-playlist applied to $TARGET_PLAYLIST"
+        maybe_post_apply_sync_bar
+      else
+        log "smart-playlist preview done; nothing was applied"
+      fi
+    fi
+    ;;
   flowPreview)
     log "flowPreview (no Music changes)"
-    step "flowPreview" "$PY" -m seter_shuffle.cli flowPreview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --playlist "$(options_flow_target)" || exit 1
+    shift
+    step "flowPreview" run_py seter_shuffle.cli flowPreview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --playlist "$(options_flow_target)" "$@" || exit 1
     log "flowPreview done; nothing was applied"
     ;;
   flow)
     TARGET_PLAYLIST="$(options_flow_target)"
-    step "compute flow order" "$PY" -m seter_shuffle.cli flow --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --playlist "$TARGET_PLAYLIST" || exit 1
+    shift
+    step "compute flow order" run_py seter_shuffle.cli flow --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --playlist "$TARGET_PLAYLIST" "$@" || exit 1
     apply_order "$TARGET_PLAYLIST" "flow"
     log "flow done"
+    maybe_post_apply_sync_bar
     ;;
   shuffle)
     TARGET_PLAYLIST="${TARGET_PLAYLIST:-SeTeR Shuffle}"
@@ -4073,17 +4443,18 @@ case "$CMD" in
     # unreachable in practice; it is kept for safety, not use.)
     if [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
       if [ -n "${SOURCE_PLAYLIST:-}" ]; then
-        step "compute shuffle order" "$PY" -m seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates --size "$SHUFFLE_SIZE" || exit 1
+        step "compute shuffle order" run_py seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates --size "$SHUFFLE_SIZE" || exit 1
       else
-        step "compute shuffle order" "$PY" -m seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --size "$SHUFFLE_SIZE" || exit 1
+        step "compute shuffle order" run_py seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --size "$SHUFFLE_SIZE" || exit 1
       fi
     elif [ -n "${SOURCE_PLAYLIST:-}" ]; then
-      step "compute shuffle order" "$PY" -m seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates || exit 1
+      step "compute shuffle order" run_py seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates || exit 1
     else
-      step "compute shuffle order" "$PY" -m seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
+      step "compute shuffle order" run_py seter_shuffle.cli shuffle --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
     fi
     apply_order "$TARGET_PLAYLIST" "shuffle"
     log "shuffle done"
+    maybe_post_apply_sync_bar
     ;;
   shuffle-preview)
     # Preview only (exp-2026-11-28.1): same compute as shuffle, no
@@ -4095,42 +4466,45 @@ case "$CMD" in
     # shuffle, which the size block above refuses.
     if [ -n "$SHUFFLE_SIZE" ] && [ "$SHUFFLE_SIZE" != "all" ]; then
       if [ -n "${SOURCE_PLAYLIST:-}" ]; then
-        step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates --size "$SHUFFLE_SIZE" || exit 1
+        step "compute shuffle preview" run_py seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates --size "$SHUFFLE_SIZE" || exit 1
       else
-        step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --size "$SHUFFLE_SIZE" || exit 1
+        step "compute shuffle preview" run_py seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --size "$SHUFFLE_SIZE" || exit 1
       fi
     elif [ -n "${SOURCE_PLAYLIST:-}" ]; then
-      step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates || exit 1
+      step "compute shuffle preview" run_py seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --allow-duplicates || exit 1
     else
-      step "compute shuffle preview" "$PY" -m seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
+      step "compute shuffle preview" run_py seter_shuffle.cli shuffle-preview --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
     fi
     log "shuffle-preview done; nothing was applied"
     ;;
   rediscover-preview)
     log "rediscover-preview (no Music changes)"
-    step "rediscover-preview" "$PY" -m seter_shuffle.cli rediscover-preview --library "$DUMP" --history "$HISTORY" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
+    shift
+    step "rediscover-preview" run_py seter_shuffle.cli rediscover-preview --library "$DUMP" --history "$HISTORY" --out "$ORDER" --order-txt "$ORDER_TXT" "$@" || exit 1
     log "rediscover-preview done; nothing was applied, history untouched"
     ;;
   rediscover)
     TARGET_PLAYLIST="SeTeR Rediscover"
-    step "compute rediscover order" "$PY" -m seter_shuffle.cli rediscover --library "$DUMP" --history "$HISTORY" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
+    step "compute rediscover order" run_py seter_shuffle.cli rediscover --library "$DUMP" --history "$HISTORY" --out "$ORDER" --order-txt "$ORDER_TXT" || exit 1
     apply_order "$TARGET_PLAYLIST" "rediscover"
     # History is recorded ONLY now, after a successful apply, so a
     # failed apply never burns a song's cooldown.
-    step "record rediscover history" "$PY" -m seter_shuffle.cli record-history --history "$HISTORY" --ids-file "$ORDER_TXT" || exit 1
+    step "record rediscover history" run_py seter_shuffle.cli record-history --history "$HISTORY" --ids-file "$ORDER_TXT" || exit 1
     log "rediscover done"
+    maybe_post_apply_sync_bar
     ;;
   dedupe)
     TARGET_PLAYLIST="${TARGET_PLAYLIST:-}"
-    step "compute dedupe order" "$PY" -m seter_shuffle.cli dedupe --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --match "$DEDUPE_MATCH" || exit 1
+    step "compute dedupe order" run_py seter_shuffle.cli dedupe --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" --match "$DEDUPE_MATCH" || exit 1
     # Skip the apply entirely when there is nothing to remove: a
     # rebuild of an already-clean playlist is pure risk for zero
     # gain, and on a sorted playlist it would also re-exercise the
     # delete/re-add loop for nothing. The order count equals the
     # dump count exactly when the playlist holds no duplicates.
     # A clean playlist needs no mapping at all: nothing is built.
-    dump_count="$("$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["tracks"]))' "$DUMP")"
-    order_count="$("$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["count"])' "$ORDER")"
+    dedupe_counts="$("$PY" -c 'import json, sys; d = json.load(open(sys.argv[1])); o = json.load(open(sys.argv[2])); print("%d %d" % (len(d["tracks"]), o["count"]))' "$DUMP" "$ORDER")"
+    dump_count="${dedupe_counts%% *}"
+    order_count="${dedupe_counts#* }"
     if [ "$order_count" = "$dump_count" ]; then
       log "dedupe done: no duplicate entries in \"$TARGET_PLAYLIST\" ($dump_count songs); nothing was applied"
       notify "SeTeR Shuffle: $TARGET_PLAYLIST already clean, nothing applied"

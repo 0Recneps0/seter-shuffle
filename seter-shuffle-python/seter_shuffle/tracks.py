@@ -19,6 +19,7 @@ recent, and it simply gets no "time forgotten" multiplier.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,7 +71,7 @@ def _as_int(value: Any, default: int = 0) -> int:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -78,9 +79,10 @@ def _as_float(value: Any) -> Optional[float]:
     if value is None or isinstance(value, bool):
         return None
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        out = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return out if math.isfinite(out) else None
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -89,6 +91,8 @@ def _as_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return default
         return value != 0
     if isinstance(value, str):
         return value.strip().lower() in ("true", "yes", "1")
@@ -218,13 +222,27 @@ def load_library(path: str | Path, allow_duplicates: bool = False) -> list[Track
 
 def track_to_dict(track: Track) -> dict:
     """Serialize a Track back to the interchange format (for previews)."""
+    bpm = (
+        track.bpm
+        if isinstance(track.bpm, (int, float))
+        and not isinstance(track.bpm, bool)
+        and math.isfinite(track.bpm)
+        else None
+    )
+    dur = (
+        track.duration_seconds
+        if isinstance(track.duration_seconds, (int, float))
+        and not isinstance(track.duration_seconds, bool)
+        and math.isfinite(track.duration_seconds)
+        else None
+    )
     return {
         "persistent_id": track.persistent_id,
         "name": track.name,
         "artist": track.artist,
         "genre": track.genre,
         "album": track.album,
-        "bpm": track.bpm,
+        "bpm": bpm,
         "year": track.year,
         "played_count": track.played_count,
         "skipped_count": track.skipped_count,
@@ -235,8 +253,8 @@ def track_to_dict(track: Track) -> dict:
         "played_date": track.played_date.isoformat() if track.played_date else None,
         "date_added": track.date_added.isoformat() if track.date_added else None,
         "duration_ms": (
-            int(round(track.duration_seconds * 1000))
-            if track.duration_seconds is not None
+            int(round(dur * 1000))
+            if dur is not None
             else None
         ),
     }

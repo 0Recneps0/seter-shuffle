@@ -157,13 +157,13 @@ class SyncBarWiringTests(unittest.TestCase):
         self.assertNotIn("fully synced", result.stdout)
         self.assertTrue(lock.exists())  # the lock was never touched
 
-    def test_menu_choice_11_runs_sync_status(self):
+    def test_menu_choice_10_runs_sync_status(self):
         self._stub(OSASCRIPT_STUB)
         self.json_file.write_text(js(total=50))
         env = dict(self.env, SYNC_STUB_JSON=str(self.json_file))
-        result = _run(self.install / "run.sh", ["menu"], env, stdin="11\n0\n")
+        result = _run(self.install / "run.sh", ["menu"], env, stdin="10\n0\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("11) Check iCloud sync status", result.stdout)
+        self.assertIn("10) Check iCloud sync status", result.stdout)
         self.assertIn("upload queue empty", result.stdout)
         self.assertNotIn("fully synced", result.stdout)
 

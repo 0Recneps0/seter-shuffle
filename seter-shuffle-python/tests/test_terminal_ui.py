@@ -214,6 +214,8 @@ class OptionsPanelTests(unittest.TestCase):
             (ai_dir / "flow-size").write_text("120\n", encoding="utf-8")
             env = {
                 "SETER_AI_DIR": str(ai_dir),
+                "SETER_STATE_DIR": str(Path(raw) / "state"),
+                "SETER_LAUNCHAGENTS_DIR": str(Path(raw) / "agents"),
                 "SETER_FLOW_SHAPE": "wave",
                 "OPTIONS_FLOW_SHAPE_ENV_SET": "1",
             }
@@ -221,13 +223,16 @@ class OptionsPanelTests(unittest.TestCase):
                 ai_dir, env, use_color=False, width=78
             )
             self.assertNotIn("\x1b", out)
-            # flow_shape reports env-locked badge from options.py (1 modified on disk, 1 env-locked).
-            self.assertIn("25 settings · 1 modified · 1 env-locked", out)
+            # flow_shape reads "wave" from env (2 modified total: flow_size on disk + flow_shape via env, 1 env-locked).
+            self.assertIn("25 settings · 2 modified · 1 env-locked", out)
             self.assertIn("Flow size: 120 songs", out)
             self.assertIn("* (default 50 songs)", out)
             self.assertIn("[ENV: SETER_FLOW_SHAPE=wave]", out)
             self.assertIn("AI tagging for Flow: OFF", out)
             self.assertIn("Flow source: Whole library", out)
+            self.assertIn("Sort-mapping (selfprobe)", out)
+            self.assertIn("? <#> explain option", out)
+            self.assertIn("p) Probe sort-mapping", out)
             self.assertIn("f <word> filter", out)
 
             # Filter narrows cleanly.
@@ -266,6 +271,85 @@ class OptionsPanelTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("1 to 25", proc.stderr)
 
+    def test_explain_option_and_selfprobe_badges_in_options_panel(self):
+        import hashlib
+        import time
+
+        desc = terminal_ui.explain_option("8")
+        self.assertIsNotNone(desc)
+        self.assertIn("Artist spacing", desc)
+        self.assertIn("SETER_ARTIST_SPACING", desc)
+        self.assertIn("Allowed range: 1..5", desc)
+        self.assertIsNone(terminal_ui.explain_option("99"))
+
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            ai_dir = base / "ai"
+            state_dir = base / "state"
+            agents_dir = base / "agents"
+            ai_dir.mkdir()
+            state_dir.mkdir()
+            agents_dir.mkdir()
+            now_ts = int(time.time())
+            for name, age in (
+                ("My New Sandwich Recipe", 2 * 3600),
+                ("SeTeR Rediscover", 40 * 3600),
+                ("SeTeR Flow", 50 * 3600),
+            ):
+                safe = name.replace(" ", "_").replace("/", "_")
+                digest = hashlib.sha256(name.encode()).hexdigest()[:12]
+                (state_dir / f"sort-mapping-{safe}-{digest}.txt").write_text(
+                    f"MAPPING: reversed\nTHROWAWAY: {name}\nTARGET: {name}\n"
+                    f"SORT: self-probe: target's own sort\nTIMESTAMP: {now_ts - age}\n",
+                    encoding="utf-8",
+                )
+            panel = terminal_ui.render_options_panel(
+                ai_dir,
+                {
+                    "SETER_AI_DIR": str(ai_dir),
+                    "SETER_STATE_DIR": str(state_dir),
+                    "SETER_LAUNCHAGENTS_DIR": str(agents_dir),
+                },
+                use_color=False,
+                width=78,
+                state_dir=state_dir,
+                launchagents_dir=agents_dir,
+                now=now_ts,
+            )
+            self.assertIn("[GREEN] My New Sandwich Recipe", panel)
+            self.assertIn("[YELLOW] SeTeR Rediscover", panel)
+            self.assertIn("[RED] SeTeR Flow", panel)
+
+    def test_read_daily_summary_detects_missed_schedule(self):
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as raw:
+            state = Path(raw) / "state"
+            agents = Path(raw) / "agents"
+            state.mkdir()
+            agents.mkdir()
+            (agents / "com.seter.python.daily.plist").write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<plist version="1.0"><dict>\n'
+                "<key>StartCalendarInterval</key><dict>"
+                "<key>Hour</key><integer>8</integer>"
+                "<key>Minute</key><integer>0</integer>"
+                "</dict>\n</dict></plist>\n",
+                encoding="utf-8",
+            )
+            (state / "daily.log").write_text(
+                "2026-12-23 08:00:01 daily run starting\n"
+                "2026-12-23 08:04:00 daily run done\n",
+                encoding="utf-8",
+            )
+            missed = terminal_ui.read_daily_summary(
+                state,
+                agents,
+                now=datetime(2026, 12, 24, 9, 30),
+            )
+            self.assertEqual(missed.status, "missed")
+            self.assertIn("MISSED 2026-12-24 08:00", missed.summary)
+
 
 class RunShMenuIntegrationTests(unittest.TestCase):
     def test_menu_shows_status_header_and_options_filter_and_reset(self):
@@ -281,10 +365,10 @@ class RunShMenuIntegrationTests(unittest.TestCase):
                 "2026-12-24 08:02:00 daily run done\n",
                 encoding="utf-8",
             )
-            # Open menu -> Options (8) -> filter flow -> show all -> reset 4 -> invalid r 99 -> back -> quit.
+            # Open menu -> Options (8) -> explain 4 (? 4) -> probe menu (p -> 0) -> filter flow -> show all -> reset 4 -> invalid r 99 -> back -> quit.
             proc = _run_sh(
                 ["menu"],
-                "8\nf flow_shape\na\nr 4\nr 99\n0\n0\n",
+                "8\n? 4\np\n0\nf flow_shape\na\nr 4\nr 99\n0\n0\n",
                 tmp,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -293,6 +377,8 @@ class RunShMenuIntegrationTests(unittest.TestCase):
             self.assertIn("ok 2026-12-24 08:00", proc.stdout)
             self.assertIn("unauth API ends Jan 2027", proc.stdout)
             self.assertIn("25 settings · 1 modified · 0 env-locked", proc.stdout)
+            self.assertIn("Option #4 — Flow size", proc.stdout)
+            self.assertIn("Sort-mapping probe targets:", proc.stdout)
             self.assertIn('filter "flow_shape" (1/25)', proc.stdout)
             self.assertIn("Reset Flow size to default (50 songs).", proc.stdout)
             self.assertIn("invalid option number: 99", proc.stdout)

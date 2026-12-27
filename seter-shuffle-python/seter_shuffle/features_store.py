@@ -166,18 +166,20 @@ class SourceFeature:
     raw: Mapping[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
+        energy = _num(self.energy) if self.energy is not None else None
+        confidence = _num(self.confidence)
         return {
-            "energy": (
-                round(self.energy, 2) if self.energy is not None else None
-            ),
-            "confidence": round(self.confidence, 3),
+            "energy": round(energy, 2) if energy is not None else None,
+            "confidence": round(confidence, 3) if confidence is not None else 0.0,
             "fetched_at": self.fetched_at,
-            "provenance": dict(self.provenance),
-            "raw": dict(self.raw),
+            "provenance": _sanitize_json_value(dict(self.provenance)),
+            "raw": _sanitize_json_value(dict(self.raw)),
         }
 
     @classmethod
     def from_dict(cls, source: str, data: Mapping) -> "SourceFeature | None":
+        if not isinstance(data, Mapping):
+            return None
         confidence = _num(data.get("confidence"))
         if confidence is None or source not in SOURCES:
             return None
@@ -228,8 +230,11 @@ def _clean_profile(source: str, raw: object) -> dict | None:
         return None
     if source not in ("local_file", "apple_preview"):
         return None
+    raw_segments = raw.get("segments")
+    if not isinstance(raw_segments, list):
+        return None
     segments = []
-    for seg in raw.get("segments") or []:
+    for seg in raw_segments:
         if not isinstance(seg, Mapping):
             continue
         start, end, energy = (
@@ -613,6 +618,19 @@ def load_feature_entries_readonly(
     return cleaned, "ok"
 
 
+def _sanitize_json_value(value: object) -> object:
+    """Replace non-finite floats recursively so JSON never gets NaN/Inf."""
+    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Mapping):
+        return {str(k): _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(v) for v in value]
+    return value
+
+
 class FeatureStore:
     """JSON cache of per-source measured features, keyed by persistent ID.
 
@@ -624,10 +642,18 @@ class FeatureStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.entries: dict[str, dict] = {}
+        self._sources_cache: dict[
+            str, tuple[object, object, int, tuple[SourceFeature, ...]]
+        ] = {}
+        self._fused_cache: dict[
+            str, tuple[object, object, int, FusedFeatures | None]
+        ] = {}
         self.load()
 
     def load(self) -> None:
         self.entries = {}
+        self._sources_cache.clear()
+        self._fused_cache.clear()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -652,16 +678,54 @@ class FeatureStore:
         except OSError:
             pass
 
+    def _entry_cache_key(self, entry: object) -> tuple[object, object, int] | None:
+        if not isinstance(entry, Mapping):
+            return None
+        sources_ref = entry.get("sources")
+        sources_len = len(sources_ref) if isinstance(sources_ref, Mapping) else 0
+        return (entry, sources_ref, sources_len)
+
     def sources_for(self, track: Track) -> list[SourceFeature]:
-        return sources_from_entry(self.entries.get(track.persistent_id))
+        pid = track.persistent_id
+        entry = self.entries.get(pid)
+        key_parts = self._entry_cache_key(entry)
+        if key_parts is None:
+            return []
+        cached = self._sources_cache.get(pid)
+        if cached is not None and cached[:3] == key_parts:
+            return list(cached[3])
+        parsed = tuple(sources_from_entry(entry))
+        self._sources_cache[pid] = (*key_parts, parsed)
+        return list(parsed)
 
     def fused_for(self, track: Track) -> FusedFeatures | None:
-        return fuse_sources(self.sources_for(track))
+        pid = track.persistent_id
+        entry = self.entries.get(pid)
+        key_parts = self._entry_cache_key(entry)
+        if key_parts is None:
+            return None
+        cached = self._fused_cache.get(pid)
+        if cached is not None and cached[:3] == key_parts:
+            return cached[3]
+        fused = fuse_sources(self.sources_for(track))
+        self._fused_cache[pid] = (*key_parts, fused)
+        return fused
 
     def has_source(self, track: Track, source: str) -> bool:
         # Parsed, not merely present: a stored deezer record with
         # neither bpm nor gain is a miss and must not block a retry.
-        return any(s.source == source for s in self.sources_for(track))
+        if source not in SOURCES:
+            return False
+        entry = self.entries.get(track.persistent_id)
+        if not isinstance(entry, Mapping):
+            return False
+        stored = entry.get("sources")
+        if not isinstance(stored, Mapping):
+            return False
+        raw = stored.get(source)
+        if not isinstance(raw, Mapping):
+            return False
+        return SourceFeature.from_dict(source, raw) is not None
 
     def _entry_for(self, track: Track) -> dict:
         entry = self.entries.get(track.persistent_id)
@@ -703,11 +767,15 @@ class FeatureStore:
             "retry_after": retry_after,
             "reason": reason,
         }
+        self._sources_cache.pop(track.persistent_id, None)
+        self._fused_cache.pop(track.persistent_id, None)
         return retry_after
 
     def miss_active(self, track: Track, source: str, today: str) -> bool:
         """True while a recorded miss for this source is still fresh."""
-        entry = self.entries.get(track.persistent_id) or {}
+        entry = self.entries.get(track.persistent_id)
+        if not isinstance(entry, dict):
+            return False
         misses = entry.get("misses")
         record = misses.get(source) if isinstance(misses, dict) else None
         if not isinstance(record, dict):
@@ -747,17 +815,23 @@ class FeatureStore:
             misses.pop(feature.source, None)
             if not misses:
                 entry.pop("misses", None)
+        self._sources_cache.pop(track.persistent_id, None)
+        self._fused_cache.pop(track.persistent_id, None)
         return True
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"format": CACHE_FORMAT, "entries": self.entries}
+        payload = _sanitize_json_value(
+            {"format": CACHE_FORMAT, "entries": self.entries}
+        )
         fd, tmp = tempfile.mkstemp(
             prefix=self.path.name + ".", dir=str(self.path.parent)
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=1, sort_keys=True)
+                json.dump(
+                    payload, handle, indent=1, sort_keys=True, allow_nan=False
+                )
                 handle.write("\n")
             os.replace(tmp, self.path)
         except BaseException:
@@ -805,8 +879,14 @@ def prioritize_tracks(tracks: Sequence[Track]) -> list[Track]:
 
 @lru_cache(maxsize=4096)
 def _normalize_name_cached(text: str) -> str:
+    cleaned = (
+        text.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
     folded = (
-        unicodedata.normalize("NFKD", text)
+        unicodedata.normalize("NFKD", cleaned)
         .encode("ascii", "ignore")
         .decode("ascii")
         .lower()
@@ -817,7 +897,101 @@ def _normalize_name_cached(text: str) -> str:
 
 
 def normalize_name(text: str) -> str:
-    return _normalize_name_cached(text or "")
+    if not isinstance(text, str):
+        text = "" if text is None else str(text)
+    return _normalize_name_cached(text)
+
+
+_BENIGN_EDITION_BODY = (
+    r"(?:"
+    r"explicit|clean"
+    r"|deluxe(?:\s+edition)?"
+    r"|expanded\s+edition"
+    r"|bonus\s+track"
+    r"|album\s+version"
+    r"|single\s+version"
+    r"|(?:19|20)\d{2}\s+remaster(?:ed)?"
+    r"|remaster(?:ed)?(?:\s+(?:19|20)\d{2})?"
+    r")"
+)
+_BENIGN_EDITION_PAREN_RE = re.compile(
+    rf"\s*[\(\[]\s*{_BENIGN_EDITION_BODY}\s*[\)\]]", re.I
+)
+_BENIGN_EDITION_SUFFIX_RE = re.compile(
+    rf"\s+-\s+{_BENIGN_EDITION_BODY}\s*$", re.I
+)
+
+
+def strip_benign_edition_tags(title: str) -> str:
+    """Strip non-musical edition/content tags from parens/brackets/' - ' suffixes.
+
+    Musical version markers (Live, Acoustic, Remix, Sped Up, Slowed,
+    Instrumental, Karaoke, Demo, Piano Version, etc.) are preserved.
+    """
+    if not isinstance(title, str):
+        return ""
+    cleaned = title.strip()
+    for _ in range(4):
+        updated = _BENIGN_EDITION_PAREN_RE.sub("", cleaned)
+        updated = _BENIGN_EDITION_SUFFIX_RE.sub("", updated).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned
+
+
+_PUNCT_JOIN_RE = re.compile(
+    r"(?:\s*(?:,|&)\s*|\s+(?:feat\.?|ft\.?|featuring|with|x)\s+)", re.I
+)
+
+
+def _artist_punctuated_forms(text: str) -> tuple[list[str], str, list[str], str]:
+    """Return (tokens, compact, primary_tokens, primary_compact)."""
+    if not isinstance(text, str):
+        text = "" if text is None else str(text)
+    cleaned = (
+        text.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+    folded = (
+        unicodedata.normalize("NFKD", cleaned)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .lower()
+    )
+    folded = _FEAT.sub(" ", folded)
+    sym = (
+        folded.replace("$", "s")
+        .replace("!", "i")
+        .replace("@", "a")
+    )
+    tokens = [
+        t for t in re.sub(r"[^a-z0-9]+", " ", sym).split() if t != "the"
+    ]
+    compact = re.sub(r"[^a-z0-9]+", "", sym)
+    primary = _PUNCT_JOIN_RE.split(sym, maxsplit=1)[0]
+    primary_tokens = [
+        t for t in re.sub(r"[^a-z0-9]+", " ", primary).split() if t != "the"
+    ]
+    primary_compact = re.sub(r"[^a-z0-9]+", "", primary)
+    return tokens, compact, primary_tokens, primary_compact
+
+
+def artists_punctuated_match(mine: str, theirs: str) -> bool:
+    """Secondary punctuated/stylized artist match (strictly caller-gated)."""
+    m_tok, m_cmp, m_ptok, m_pcmp = _artist_punctuated_forms(mine)
+    t_tok, t_cmp, t_ptok, t_pcmp = _artist_punctuated_forms(theirs)
+    if not m_cmp or not t_cmp:
+        return False
+    if m_cmp == t_cmp:
+        return True
+    if m_tok and t_tok and m_tok == t_tok:
+        return True
+    if m_pcmp and t_pcmp and m_pcmp == t_pcmp:
+        return True
+    return bool(m_ptok and t_ptok and m_ptok == t_ptok)
 
 
 def load_spotify_cache(path: str | Path) -> dict[tuple[str, str], str]:
@@ -834,12 +1008,18 @@ def load_spotify_cache(path: str | Path) -> dict[tuple[str, str], str]:
     for value in raw.values():
         if not isinstance(value, dict):
             continue
-        uri = str(value.get("uri") or "")
-        if not uri.startswith("spotify:track:"):
+        uri = value.get("uri")
+        if not isinstance(uri, str) or not uri.startswith("spotify:track:"):
+            continue
+        title_raw = value.get("title")
+        artist_raw = value.get("artist")
+        if not isinstance(title_raw, str):
+            continue
+        if artist_raw is not None and not isinstance(artist_raw, str):
             continue
         key = (
-            normalize_name(str(value.get("title") or "")),
-            normalize_name(str(value.get("artist") or "")),
+            normalize_name(title_raw),
+            normalize_name(artist_raw or ""),
         )
         if key[0]:
             sid = uri.rsplit(":", 1)[-1]
@@ -850,6 +1030,17 @@ def load_spotify_cache(path: str | Path) -> dict[tuple[str, str], str]:
     for key in ambiguous:
         out.pop(key, None)
     return out
+
+
+def load_spotify_cache_indexed(
+    path: str | Path,
+) -> tuple[
+    dict[tuple[str, str], str],
+    dict[str, list[tuple[frozenset[str], str]]],
+]:
+    """Load Spotify track cache and build its title index in one call."""
+    mapping = load_spotify_cache(path)
+    return mapping, _build_spotify_title_index(mapping)
 
 
 def _build_spotify_title_index(
@@ -895,30 +1086,72 @@ def spotify_id_for(
 def strict_itunes_match(track: Track, results: Sequence[Mapping]) -> Mapping | None:
     """The one iTunes result that is this recording, or None.
 
-    Title must match after normalization, the artist must share its
-    first token, duration must agree within 3s when both are known,
-    and a preview must exist. Anything looser risks analyzing a
-    remix, a cover or a sped-up edit and calling it the song.
+    Primary pass: title must match after normalization, the artist
+    must share its first token, duration must agree within 3s when
+    both are known, and a preview must exist. Anything looser risks
+    analyzing a remix, a cover or a sped-up edit and calling it the
+    song.
+
+    Fallback pass (only when primary finds nothing AND both
+    durations are known within 3.0s): strips strictly benign
+    edition/content tags (explicit/clean/deluxe/remastered) and
+    allows secondary punctuated artist matching (R.E.M., AC/DC,
+    P!nk, Ke$ha, A$AP, $uicideboy$, Anderson .Paak, curly quotes).
     """
     title = normalize_name(track.name)
     artist_tokens = [
         t for t in normalize_name(track.artist).split() if t != "the"
     ]
     artist_first = (artist_tokens or [""])[0]
+    track_dur = _num(track.duration_seconds)
     for result in results:
-        if normalize_name(str(result.get("trackName") or "")) != title:
+        if not isinstance(result, Mapping):
             continue
-        if artist_first and artist_first not in normalize_name(
-            str(result.get("artistName") or "")
-        ).split():
+        res_title = result.get("trackName")
+        res_artist = result.get("artistName")
+        if not isinstance(res_title, str) or not isinstance(res_artist, str):
+            continue
+        if normalize_name(res_title) != title:
+            continue
+        if artist_first and artist_first not in normalize_name(res_artist).split():
             continue
         if not result.get("previewUrl"):
             continue
         millis = _num(result.get("trackTimeMillis"))
-        if track.duration_seconds and millis:
-            if abs(millis / 1000.0 - track.duration_seconds) > 3.0:
+        if track_dur and track_dur > 0 and millis and millis > 0:
+            if abs(millis / 1000.0 - track_dur) > 3.0:
                 continue
         return result
+
+    if not track_dur or track_dur <= 0:
+        return None
+    clean_title = normalize_name(strip_benign_edition_tags(track.name))
+    if not clean_title:
+        return None
+    for result in results:
+        if not isinstance(result, Mapping):
+            continue
+        res_title = result.get("trackName")
+        res_artist = result.get("artistName")
+        if not isinstance(res_title, str) or not isinstance(res_artist, str):
+            continue
+        if not result.get("previewUrl"):
+            continue
+        millis = _num(result.get("trackTimeMillis"))
+        if not millis or millis <= 0:
+            continue
+        if abs(millis / 1000.0 - track_dur) > 3.0:
+            continue
+        if normalize_name(strip_benign_edition_tags(res_title)) != clean_title:
+            continue
+        res_artist_tokens = normalize_name(res_artist).split()
+        artist_ok = (
+            not artist_first
+            or artist_first in res_artist_tokens
+            or artists_punctuated_match(track.artist, res_artist)
+        )
+        if artist_ok:
+            return result
     return None
 
 def _today(today: str | None) -> str:

@@ -13,6 +13,7 @@ v2.6 plist untouched, and rollback after a successful run.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,12 +22,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_oneclick(args, env_extra, stdin=""):
+def copy_installer_tree(dest: Path) -> Path:
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in ROOT.glob("*.sh"):
+        shutil.copy2(path, dest / path.name)
+    cmd_file = ROOT / "SeTeR-Shuffle-Install.command"
+    if cmd_file.is_file():
+        shutil.copy2(cmd_file, dest / cmd_file.name)
+    (dest / "bridge").mkdir(exist_ok=True)
+    for path in (ROOT / "bridge").glob("*.applescript"):
+        shutil.copy2(path, dest / "bridge" / path.name)
+    (dest / "seter_shuffle").mkdir(exist_ok=True)
+    for path in (ROOT / "seter_shuffle").glob("*.py"):
+        shutil.copy2(path, dest / "seter_shuffle" / path.name)
+    return dest
+
+
+def run_oneclick(script_dir: Path, args, env_extra, stdin=""):
     env = dict(os.environ)
     env["SETER_TEST_MODE"] = "1"
     env.update(env_extra)
     return subprocess.run(
-        ["bash", str(ROOT / "install-or-update.sh"), *args],
+        ["bash", str(script_dir / "install-or-update.sh"), *args],
         input=stdin,
         capture_output=True,
         text=True,
@@ -39,6 +56,7 @@ class OneClickTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
+        self.src = copy_installer_tree(self.base / "src")
         self.install = self.base / "install"
         self.agents = self.base / "agents"
         self.state = self.base / "state"
@@ -57,7 +75,7 @@ class OneClickTest(unittest.TestCase):
 
     def test_fresh_install_migrates_v26(self):
         self.old_plist.write_text("<plist>old</plist>", encoding="utf-8")
-        result = run_oneclick(["--yes"], self.env)
+        result = run_oneclick(self.src, ["--yes"], self.env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.install / "installed-version.txt").read_text().strip(), "4.0")
         self.assertTrue(self.new_plist.exists())
@@ -74,7 +92,7 @@ class OneClickTest(unittest.TestCase):
         (self.agents / "com.seter.daily.plist.disabled-20261029-000000").write_text(
             "<plist>old</plist>", encoding="utf-8"
         )
-        result = run_oneclick(["--yes", "--force"], self.env)
+        result = run_oneclick(self.src, ["--yes", "--force"], self.env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.install / "installed-version.txt").read_text().strip(), "4.0")
         self.assertTrue(self.new_plist.exists())
@@ -89,7 +107,7 @@ class OneClickTest(unittest.TestCase):
 
     def test_declined_confirmation_changes_nothing(self):
         self.old_plist.write_text("<plist>old</plist>", encoding="utf-8")
-        result = run_oneclick([], self.env, stdin="no\n")
+        result = run_oneclick(self.src, [], self.env, stdin="no\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.install.exists())
         self.assertFalse(self.new_plist.exists())
@@ -99,14 +117,14 @@ class OneClickTest(unittest.TestCase):
         # Install directory path is a file, so setup cannot mkdir it.
         self.install.write_text("not a directory", encoding="utf-8")
         self.old_plist.write_text("<plist>old</plist>", encoding="utf-8")
-        result = run_oneclick(["--yes"], self.env)
+        result = run_oneclick(self.src, ["--yes"], self.env)
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(self.old_plist.exists())
         self.assertFalse(self.new_plist.exists())
 
     def test_rollback_after_oneclick(self):
         self.old_plist.write_text("<plist>old</plist>", encoding="utf-8")
-        result = run_oneclick(["--yes"], self.env)
+        result = run_oneclick(self.src, ["--yes"], self.env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.old_plist.exists())
         env = dict(os.environ)
@@ -122,6 +140,15 @@ class OneClickTest(unittest.TestCase):
         self.assertEqual(rollback.returncode, 0, rollback.stdout + rollback.stderr)
         self.assertTrue(self.old_plist.exists())
         self.assertTrue(self.install.exists())
+
+    def test_repo_shell_permissions_remain_0644(self):
+        before = {p.name: (p.stat().st_mode & 0o777) for p in ROOT.glob("*.sh")}
+        result = run_oneclick(self.src, ["--yes"], self.env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for p in ROOT.glob("*.sh"):
+            mode = p.stat().st_mode & 0o777
+            self.assertEqual(mode, before[p.name], f"{p.name} permissions changed")
+            self.assertEqual(mode, 0o644, f"{p.name} must remain 0644")
 
 
 if __name__ == "__main__":

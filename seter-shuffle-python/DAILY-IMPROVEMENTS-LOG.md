@@ -1,6 +1,6 @@
 # Daily Improvements Log
 
-Tracks daily automated improvements committed to `daily-improvements` across the four rotating pillars: `[efficiency]`, `[reliability]`, `[ux]`, and `[feature]`.
+Tracks automated improvements committed to `experimental` across the four rotating pillars: `[efficiency]`, `[reliability]`, `[ux]`, and `[feature]`.
 
 Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df60f-7923-41a7-a272-bf58ff6e01f7`).
 

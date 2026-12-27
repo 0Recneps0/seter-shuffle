@@ -423,6 +423,7 @@ def fetch_missing_overviews(
     sleep: Callable[[float], None] | None = None,
     limit: int | None = None,
     log: Callable[[str], None] | None = None,
+    progress: Callable[[int, int, str, str], None] | None = None,
 ) -> dict[str, int]:
     """Fetch overviews only for songs with no cached .txt.
 
@@ -436,7 +437,7 @@ def fetch_missing_overviews(
     """
     stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0, "skipped": 0}
     seen: set[tuple[str, str]] = set()
-    fetched = 0
+    missing: list[Track] = []
     for track in tracks:
         key = (track.artist.strip().casefold(), track.name.strip().casefold())
         if key in seen:
@@ -449,8 +450,13 @@ def fetch_missing_overviews(
         if store.exists(track):
             stats["cached"] += 1
             continue
+        missing.append(track)
+    total = len(missing)
+    fetched = 0
+    for idx, track in enumerate(missing, start=1):
         if limit is not None and fetched >= limit:
-            continue
+            break
+        label = f"{track.artist} - {track.name}"
         try:
             text = fetch_overview(track, http_get=http_get, sleep=sleep)
         except Exception as exc:  # a fetcher bug must not kill the run
@@ -459,6 +465,8 @@ def fetch_missing_overviews(
             text = None
         if text is None:
             stats["failed"] += 1
+            if progress is not None:
+                progress(idx, total, label, "failed")
             continue
         try:
             store.put(track, text)
@@ -466,7 +474,11 @@ def fetch_missing_overviews(
             if log is not None:
                 log(f"overview save failed for {track.artist} - {track.name}: {exc}")
             stats["failed"] += 1
+            if progress is not None:
+                progress(idx, total, label, "failed")
             continue
         fetched += 1
         stats["fetched"] += 1
+        if progress is not None:
+            progress(idx, total, label, "fetched")
     return stats

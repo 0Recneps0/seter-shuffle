@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -182,8 +183,15 @@ def default_runner(timeout: float = 120.0) -> Runner:
 
 
 def _field(value: object, limit: int = 80) -> str:
-    text = "" if value is None else str(value)
-    text = text.replace("|", " ").replace("\r", " ").replace("\n", " ")
+    if value is None:
+        return ""
+    text = value if isinstance(value, str) else str(value)
+    text = (
+        text.replace("\x00", " ")
+        .replace("|", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+    )
     return " ".join(text.split())[:limit]
 
 
@@ -193,7 +201,12 @@ def _bpm_field(bpm: float | None) -> str:
     0 means unknown, like a missing BPM: the dump writes 0 for songs
     with no BPM, and the model echoes the number into energy.
     """
-    if bpm is None or bpm <= 0:
+    if (
+        isinstance(bpm, bool)
+        or not isinstance(bpm, (int, float))
+        or not math.isfinite(bpm)
+        or bpm <= 0
+    ):
         return ""
     return f"{bpm:g}"
 
@@ -300,12 +313,14 @@ def _as_number(value: object) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        out = float(value)
+        return out if math.isfinite(out) else None
     if isinstance(value, str):
         try:
-            return float(value.strip())
-        except ValueError:
+            out = float(value.strip())
+        except (ValueError, OverflowError):
             return None
+        return out if math.isfinite(out) else None
     return None
 
 
@@ -362,6 +377,18 @@ def validate_tags(text: str, expected: Sequence[int]) -> dict[int, AiTag]:
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_cache_value(value: object) -> object:
+    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Mapping):
+        return {str(k): _sanitize_cache_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_cache_value(v) for v in value]
+    return value
+
+
 class TagCache:
     """JSON file of tags keyed by persistent ID, with atomic saves."""
 
@@ -373,7 +400,10 @@ class TagCache:
     def load(self) -> None:
         self.entries = {}
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
+            if "\x00" in text:
+                raise ValueError("null byte in tag cache")
+            raw = json.loads(text)
         except FileNotFoundError:
             return
         except (OSError, ValueError):
@@ -384,7 +414,14 @@ class TagCache:
             self._quarantine()
             return
         for pid, entry in entries.items():
-            if isinstance(entry, dict) and isinstance(entry.get("energy"), int):
+            if not isinstance(entry, dict):
+                continue
+            energy = entry.get("energy")
+            if (
+                isinstance(energy, int)
+                and not isinstance(energy, bool)
+                and 0 <= energy <= 100
+            ):
                 self.entries[str(pid)] = entry
 
     def _quarantine(self) -> None:
@@ -404,7 +441,10 @@ class TagCache:
         ):
             return None
         mood = entry.get("mood")
-        return AiTag(energy=entry["energy"], mood=mood if mood in MOODS else None)
+        return AiTag(
+            energy=entry["energy"],
+            mood=mood if isinstance(mood, str) and mood in MOODS else None,
+        )
 
     def put(
         self, track: Track, tag: AiTag, overview: str | None = None,
@@ -419,11 +459,15 @@ class TagCache:
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"format": CACHE_FORMAT, "entries": self.entries}
+        payload = _sanitize_cache_value(
+            {"format": CACHE_FORMAT, "entries": self.entries}
+        )
         fd, tmp = tempfile.mkstemp(prefix=self.path.name + ".", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=1, sort_keys=True)
+                json.dump(
+                    payload, handle, indent=1, sort_keys=True, allow_nan=False
+                )
                 handle.write("\n")
             os.replace(tmp, self.path)
         except BaseException:

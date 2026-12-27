@@ -49,6 +49,8 @@
 #   SETER_LAUNCHAGENTS_DIR     override the LaunchAgents directory
 #   SETER_STATE_DIR            override the log/state directory
 #                              used for the plist log paths
+#   SETER_DAILY_APP_DIR        override ~/Applications for the
+#                              launchd .app wrapper bundle
 
 set -euo pipefail
 
@@ -69,6 +71,14 @@ PLIST_DIR="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
 PLIST_PATH="$PLIST_DIR/$PLIST_LABEL.plist"
 LOG_DIR="${SETER_STATE_DIR:-$HOME/Library/Logs/seter-shuffle-python}"
 LOG_FILE="$LOG_DIR/daily.log"
+DAILY_APP_DIR="${SETER_DAILY_APP_DIR:-$HOME/Applications}"
+DAILY_APP_NAME="SeTeR Shuffle Daily.app"
+DAILY_APP_PATH="$DAILY_APP_DIR/$DAILY_APP_NAME"
+DAILY_APP_EXEC="SeTeRShuffleDaily"
+DAILY_APP_BIN="$DAILY_APP_PATH/Contents/MacOS/$DAILY_APP_EXEC"
+DAILY_APP_PLIST="$DAILY_APP_PATH/Contents/Info.plist"
+DAILY_APP_ID="com.seter.python.daily.launcher"
+DAILY_APP_VERSION="1.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 
 PLAYLIST=""
@@ -163,8 +173,184 @@ launchd_verify_loaded() {
   return 1
 }
 
+ensure_daily_launcher_app() {
+  if [ -n "${SETER_TEST_MODE:-}" ]; then return 0; fi
+  if [ "$(uname -s)" != "Darwin" ] || [ ! -x /usr/bin/codesign ]; then
+    return 1
+  fi
+
+  local current_version=""
+  if [ -x "$DAILY_APP_BIN" ] && [ -f "$DAILY_APP_PLIST" ]; then
+    current_version="$(plutil -extract CFBundleVersion raw -o - "$DAILY_APP_PLIST" 2>/dev/null || true)"
+    if [ "$current_version" = "$DAILY_APP_VERSION" ] && /usr/bin/codesign --verify --strict "$DAILY_APP_PATH" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+
+  if ! xcode-select -p >/dev/null 2>&1 || [ ! -x /usr/bin/clang ]; then
+    return 1
+  fi
+
+  local tmp_dir src_c bin_tmp
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/seter-daily-launcher.XXXXXX")" || return 1
+  src_c="$tmp_dir/launcher.c"
+  bin_tmp="$tmp_dir/$DAILY_APP_EXEC"
+
+  cat >"$src_c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int path_has_dir(const char *path, const char *dir) {
+    if (!path || !*path) {
+        return 0;
+    }
+    size_t dir_len = strlen(dir);
+    const char *p = path;
+    while (*p) {
+        const char *colon = strchr(p, ':');
+        size_t seg_len = colon ? (size_t)(colon - p) : strlen(p);
+        if (seg_len == dir_len && strncmp(p, dir, dir_len) == 0) {
+            return 1;
+        }
+        if (!colon) {
+            break;
+        }
+        p = colon + 1;
+    }
+    return 0;
+}
+
+static void ensure_path(void) {
+    const char *orig = getenv("PATH");
+    int has_hb = path_has_dir(orig, "/opt/homebrew/bin");
+    int has_local = path_has_dir(orig, "/usr/local/bin");
+    if (has_hb && has_local) {
+        return;
+    }
+
+    const char *hb = has_hb ? "" : "/opt/homebrew/bin";
+    const char *local = has_local ? "" : "/usr/local/bin";
+    const char *sep1 = (!has_hb && !has_local) ? ":" : "";
+    const char *tail = (orig && *orig) ? orig : "/usr/bin:/bin:/usr/sbin:/sbin";
+
+    size_t len = strlen(hb) + strlen(sep1) + strlen(local) + 1 + strlen(tail) + 1;
+    char *buf = malloc(len);
+    if (!buf) {
+        perror("malloc");
+        exit(71);
+    }
+    snprintf(buf, len, "%s%s%s:%s", hb, sep1, local, tail);
+    if (setenv("PATH", buf, 1) != 0) {
+        perror("setenv");
+        free(buf);
+        exit(71);
+    }
+    free(buf);
+}
+
+int main(int argc, char *argv[]) {
+    const char *suffix = "/daily.sh";
+    const size_t suffix_len = strlen(suffix);
+
+    if (argc < 2 || argv[1] == NULL) {
+        fprintf(stderr, "SeTeRShuffleDaily: missing script path argument (expected absolute path ending with /daily.sh)\n");
+        return 64;
+    }
+
+    const char *script = argv[1];
+    size_t script_len = strlen(script);
+    if (script[0] != '/' || script_len < suffix_len ||
+        strcmp(script + script_len - suffix_len, suffix) != 0) {
+        fprintf(stderr, "SeTeRShuffleDaily: invalid script path '%s' (must be an absolute path ending with /daily.sh)\n", script);
+        return 64;
+    }
+
+    ensure_path();
+
+    char **bash_argv = calloc((size_t)argc + 1, sizeof(char *));
+    if (!bash_argv) {
+        perror("calloc");
+        return 71;
+    }
+    bash_argv[0] = (char *)"/bin/bash";
+    for (int i = 1; i < argc; i++) {
+        bash_argv[i] = argv[i];
+    }
+    bash_argv[argc] = NULL;
+
+    execv("/bin/bash", bash_argv);
+    perror("execv /bin/bash");
+    free(bash_argv);
+    return 126;
+}
+EOF
+
+  local arch
+  arch="$(uname -m)"
+  if ! /usr/bin/clang -Wall -Wextra -O2 -arch arm64 -arch x86_64 "$src_c" -o "$bin_tmp" >/dev/null 2>&1; then
+    if ! /usr/bin/clang -Wall -Wextra -O2 -arch "$arch" "$src_c" -o "$bin_tmp" >/dev/null 2>&1; then
+      rm -rf "$tmp_dir"
+      return 1
+    fi
+  fi
+
+  mkdir -p "$DAILY_APP_PATH/Contents/MacOS"
+  printf 'APPL????' > "$DAILY_APP_PATH/Contents/PkgInfo"
+  cat >"$DAILY_APP_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>$DAILY_APP_ID</string>
+	<key>CFBundleName</key>
+	<string>SeTeR Shuffle Daily</string>
+	<key>CFBundleDisplayName</key>
+	<string>SeTeR Shuffle Daily</string>
+	<key>CFBundleExecutable</key>
+	<string>$DAILY_APP_EXEC</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$DAILY_APP_VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>$DAILY_APP_VERSION</string>
+	<key>LSBackgroundOnly</key>
+	<true/>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>SeTeR Shuffle Daily needs access to your Documents folder to run SeTeR Shuffle scripts and update playlist state.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>SeTeR Shuffle Daily needs permission to control Apple Music to update and shuffle your playlists.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>SeTeR Shuffle Daily needs permission to access your Apple Music library.</string>
+</dict>
+</plist>
+EOF
+  cp "$bin_tmp" "$DAILY_APP_BIN"
+  chmod 755 "$DAILY_APP_BIN"
+  rm -rf "$tmp_dir"
+
+  if ! /usr/bin/codesign --force --sign - --identifier "$DAILY_APP_ID" "$DAILY_APP_PATH" >/dev/null 2>&1; then
+    rm -rf "$DAILY_APP_PATH"
+    return 1
+  fi
+  return 0
+}
+
 write_plist() {
   local playlist="$1" hour="$2" minute="$3"
+  local launcher_bin="/bin/bash"
+  if [ -z "${SETER_TEST_MODE:-}" ]; then
+    if ensure_daily_launcher_app; then
+      if [ -x "$DAILY_APP_BIN" ]; then
+        launcher_bin="$DAILY_APP_BIN"
+      fi
+    else
+      warn "could not build $DAILY_APP_NAME; falling back to /bin/bash in $PLIST_LABEL"
+    fi
+  fi
   mkdir -p "$PLIST_DIR" "$LOG_DIR"
   cat >"$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -175,7 +361,7 @@ write_plist() {
 	<string>$PLIST_LABEL</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/bin/bash</string>
+		<string>$(xml_escape "$launcher_bin")</string>
 		<string>$(xml_escape "$INSTALL_DIR/daily.sh")</string>
 		<string>$(xml_escape "$playlist")</string>
 	</array>
@@ -201,6 +387,18 @@ do_uninstall() {
     launchd_unload
     rm -f "$PLIST_PATH"
     ok "removed the Python daily schedule ($PLIST_LABEL)"
+  fi
+  if [ -d "$DAILY_APP_PATH" ] && [ -f "$DAILY_APP_PLIST" ]; then
+    local app_bundle_id=""
+    if command -v plutil >/dev/null 2>&1; then
+      app_bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$DAILY_APP_PLIST" 2>/dev/null || true)"
+    elif command -v python3 >/dev/null 2>&1; then
+      app_bundle_id="$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb")).get("CFBundleIdentifier",""))' "$DAILY_APP_PLIST" 2>/dev/null || true)"
+    fi
+    if [ "$app_bundle_id" = "$DAILY_APP_ID" ]; then
+      rm -rf "$DAILY_APP_PATH"
+      ok "removed $DAILY_APP_PATH"
+    fi
   fi
   if [ -d "$INSTALL_DIR" ]; then
     case "$INSTALL_DIR" in

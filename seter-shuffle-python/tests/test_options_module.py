@@ -167,6 +167,41 @@ class OptionsStateAndSetTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("SETER_NO_SYNC_BAR=1", msg)
 
+    def test_flow_shape_env_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            options.set_option("flow_shape", "wave", base, {"SETER_AI_DIR": tmp})
+            # Valid env override wins over persisted file (case-insensitive).
+            self.assertEqual(
+                options.get_option_value(
+                    "flow_shape", base, {"SETER_FLOW_SHAPE": "RISE"}
+                ),
+                "rise",
+            )
+            # Non-empty invalid env override falls back to default ("arc").
+            self.assertEqual(
+                options.get_option_value(
+                    "flow_shape", base, {"SETER_FLOW_SHAPE": "zigzag"}
+                ),
+                "arc",
+            )
+            # Empty/whitespace env override falls back to persisted file.
+            self.assertEqual(
+                options.get_option_value(
+                    "flow_shape", base, {"SETER_FLOW_SHAPE": "  "}
+                ),
+                "wave",
+            )
+            # Locked state includes env override value in state_dict.
+            locked_env = {
+                "SETER_AI_DIR": tmp,
+                "SETER_FLOW_SHAPE": "fall",
+                "OPTIONS_FLOW_SHAPE_ENV_SET": "1",
+            }
+            state = {e["key"]: e for e in options.state_dict(base, locked_env)["settings"]}
+            self.assertEqual(state["flow_shape"]["value"], "fall")
+            self.assertTrue(state["flow_shape"]["env_locked"])
+
 
 if __name__ == "__main__":
     unittest.main()

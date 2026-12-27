@@ -28,15 +28,15 @@ cd seter-shuffle
 bash install-or-update.sh
 ```
 
-The installer verifies Python 3.9+, installs or updates `~/Documents/SeTeRShufflePython` (backing up every differing file into `previous-versions/<timestamp>/`), configures the 8:00 AM `com.seter.python.daily` schedule, and keeps all backups, logs, and Rediscover history untouched. If the legacy v2.6 daily job is still enabled, it runs a dry run before migrating it (rollback: `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`).
+The installer verifies Python 3.9+, installs or updates `~/Documents/SeTeRShufflePython` (backing up every differing file into `previous-versions/<timestamp>/`), builds the signed `~/Applications/SeTeR Shuffle Daily.app` launcher so `launchd` can execute `daily.sh` cleanly under macOS TCC, configures the 8:00 AM `com.seter.python.daily` schedule, and keeps all backups, logs, and Rediscover history untouched. If the legacy v2.6 daily job is still enabled, it runs a dry run before migrating it (rollback: `bash ~/Documents/SeTeRShufflePython/migrate-to-python.sh --rollback`).
 
 ## What's new in v4.0
 
-- **Measured audio features** — ReccoBeats, local Apple 30s preview DSP (with Deezer 30s preview fallback for tricky matches like `$` in artist names), full-file energy profiles, and a panel-only Deezer `bpm`/`gain` source.
-- **Complete 25-option parity** — all 25 persisted settings stay in sync across the terminal menu (`run.sh`), the local Options web page, and `seter_shuffle/options.py`.
-- **Read-only Data & Fetch UI** — run measured-feature fetches and the song data quality report straight from the Options web page or main menu choices `12` and `13`, with live flushed progress and ETA logging.
-- **Faster Flow & cleaner genres** — 2.5–2.9× faster Flow ordering with identical output, plus compound-genre fixes (`Alternative Rap/Hip/R&B`, `Alternative Folk/Country`, `Dancehall`).
-- **Modular architecture & CI** — extracted `options.py`, split `song_features.py` into `features_store.py` / `features_dsp.py` / `features_deezer.py`, cleared `dump-library.applescript` script properties, bash 3.2-safe scripts, and automated GitHub Actions CI (`ruff`, `bash -n`, and unit tests).
+- **Single-place terminal UI** — consolidated main menu (`1`–`17`) with live status dashboard, grouped/searchable 25-option table, inline `? <#>` option descriptions, and `p` sort-mapping (`selfprobe`) green/yellow/red health & probe actions (legacy `options_page.py` browser server retired).
+- **Unified `fetch-data` & live progress** — one workflow combining ReccoBeats, local Apple 30s preview DSP (with Deezer 30s preview fallback), and Wikipedia/MusicBrainz song overviews, with inline TTY progress bars, ETA, skip-reason breakdown, and graceful Deezer API sunset handling.
+- **Explainable Flow & Smart Vibe Playlists** — terminal Flow arc visualizer (`flowPreview --why`), per-pick `--why` explanations (`flowPreview --why`, `rediscover-preview --why`), custom Flow presets (`flow-presets`, `flow --preset`), read-only duplicate & metadata `hygiene` advisor, read-only `snapshots` browser, and Cloud-LLM `smart-playlist` (Gemini API key or zero-key prompt export/import).
+- **Measured audio features & iCloud propagation** — ReccoBeats, Apple 30s previews, full-file energy profiles, panel-only Deezer `bpm`/`gain`, honest two-phase iCloud sync progress bar with macOS daemon/DB probes, and `daily-status` missed/blocked alerts.
+- **Modular architecture & CI** — stdlib-only core (`options.py`, `state_reports.py`, `progress.py`, `explain.py`, `hygiene.py`, `presets.py`, `snapshots.py`, `smart_playlists.py`, `features_*.py`), colon-safe `run_py`, bash 3.2-safe scripts, and automated GitHub Actions CI (Python 3.9 & 3.12, `ruff`, `bash -n`, and unit tests).
 
 ## Features
 
@@ -45,8 +45,8 @@ The installer verifies Python 3.9+, installs or updates `~/Documents/SeTeRShuffl
 - **Rediscover** — forgotten favorites weighted by plays, favorites, ratings, skips, and time forgotten, with per-artist caps, cooldown history, and configurable size limits.
 - **Remove duplicates (dedupe)** — remove repeats by Music persistent ID or by matching song metadata, keeping original order.
 - **Undo** — restore the most recent in-place change from the automatic pre-change snapshot.
-- **Daily automation** — `launchd` job (`com.seter.python.daily`, default 8:00 AM) that self-probes targets, dedupes, shuffles, refreshes Flow and Rediscover, saves a daily library manifest, and logs to `~/Library/Logs/seter-shuffle-python/daily.log`.
-- **Local Options web page** — served on `127.0.0.1` only (default port `8901`) with live-synced toggles, dropdowns, number inputs for all 25 settings, and read-only **Data & Fetch** action buttons.
+- **Daily automation** — `launchd` job (`com.seter.python.daily`, default 8:00 AM, launched via signed `~/Applications/SeTeR Shuffle Daily.app`) that self-probes targets, dedupes, shuffles, refreshes Flow and Rediscover, saves a daily library manifest, and logs to `~/Library/Logs/seter-shuffle-python/daily.log`.
+- **Smart Vibe Playlists** — generate Spotify-style vibe playlists (`hype`, `chill`, `focus`, `late-night`, `feel-good`, `workout`, or custom prompts) using a user-supplied Gemini API key or zero-key `export-prompt` / `import`, strictly previewed and validated before applying.
 
 ## Measured audio features & source weights
 
@@ -83,24 +83,32 @@ cd ~/Documents/SeTeRShufflePython
 | `6` | Flow preview | Read-only order preview |
 | `7` | Audit | Read-only tag-coverage audit |
 | `8` | Options | All 25 persisted settings |
-| `9` | Fetch song overviews | Cached vibe notes for AI tagging |
-| `10` | Options in browser | Local web UI on `127.0.0.1:8901` |
-| `11` | Check iCloud sync status | Read-only sync check |
-| `12` | Fetch measured features | Default, ReccoBeats, Apple/Deezer previews, or Deezer panel |
-| `13` | Song data quality report | Read-only audit of BPM, genres, duplicates, and feature gaps |
+| `9` | Fetch song data (features & overviews) | Unified submenu: recommended, features, ReccoBeats, previews, Deezer panel, or overviews |
+| `10` | Check iCloud sync status | Read-only sync check |
+| `11` | Song data quality report | Read-only audit of BPM, genres, duplicates, and feature gaps |
+| `12` | Inspect source disagreements (>25pt) | Side-by-side comparison across ReccoBeats, preview, local file, and Deezer |
+| `13` | Duplicate & metadata hygiene advisor | Read-only exact/variant duplicate clusters and metadata gap report |
+| `14` | Flow presets | Built-in (`Morning Walk`, `Late Night`, `Workout`) & custom Flow presets |
+| `15` | Browse snapshot history | Read-only backup & manifest diff browser |
+| `16` | Smart vibe playlist (LLM) | Gemini API key or zero-key prompt export/import (preview before apply) |
+| `17` | Daily health status | Read-only plist, launcher, missed/blocked alerts, AI, and manifest report |
 
 Common direct commands:
 
 ```bash
 ./run.sh audit
-./run.sh flowPreview
-./run.sh flow
+./run.sh flowPreview --why
+./run.sh flow --preset "Morning Walk"
 ./run.sh shuffle-preview "My Playlist"
-./run.sh rediscover-preview
-./run.sh fetch-features 50
-./run.sh fetch-features deezer 50
+./run.sh rediscover-preview --why
+./run.sh fetch-data recommended 50
+./run.sh fetch-data deezer 50
 ./run.sh data-quality
-./run.sh options-page
+./run.sh data-quality --disagreements
+./run.sh hygiene
+./run.sh flow-presets list
+./run.sh snapshots list
+./run.sh smart-playlist export-prompt --theme chill
 ./run.sh daily-status
 ./run.sh sync-status
 ```
@@ -110,7 +118,7 @@ Common direct commands:
 - **Regular playlists only** — refuses to operate on the Library itself or smart playlists.
 - **Backup before modify** — snapshots every playlist before rewriting and verifies library and playlist counts afterward, rolling back on failure.
 - **Daily library manifests** — saved once per day under `~/Documents/SeTeRShuffle/backups/`.
-- **Strict read-only separation** — `audit`, `*-preview`, `fetch-features`, `data-quality`, `sync-status`, and `options-page` Data & Fetch buttons never modify playlists.
+- **Strict read-only separation** — `audit`, `*-preview`, `fetch-data`, `fetch-features`, `fetch-overviews`, `data-quality`, `hygiene`, `snapshots`, and `sync-status` never modify playlists or quarantine cache files.
 - **Explicit target probing** — daily runs auto self-probe each target playlist under its own sort order and refuse to apply without a fresh mapping.
 - **No silent overwrites** — installer copies replaced files into `previous-versions/<timestamp>/` and keeps logs and Rediscover history intact.
 
@@ -129,7 +137,7 @@ Common direct commands:
 | `install-or-update.sh` | One-click installer wrapper (delegates to `seter-shuffle-python/` in a clone) |
 | `SeTeR-Shuffle-Install.command` | Double-click Finder launcher for `install-or-update.sh` |
 | `seter-shuffle-python/run.sh` | Main entry point, interactive menu, safety gates, and daily orchestrator |
-| `seter-shuffle-python/seter_shuffle/` | Stdlib-only Python core (`options.py`, `options_page.py`, `flow.py`, `rediscover.py`, `song_features.py`, `features_*.py`, `cli.py`, ...) |
+| `seter-shuffle-python/seter_shuffle/` | Stdlib-only Python core (`options.py`, `terminal_ui.py`, `state_reports.py`, `flow.py`, `rediscover.py`, `song_features.py`, `features_*.py`, `explain.py`, `hygiene.py`, `presets.py`, `snapshots.py`, `smart_playlists.py`, `cli.py`, ...) |
 | `seter-shuffle-python/bridge/` | AppleScript bridge scripts for Music.app (the only code that touches Music) |
 | `seter-shuffle-python/tests/` | Automated unit test suite |
 | `seter-shuffle-python/README-PYTHON.md` | Full Python technical documentation |
@@ -141,7 +149,8 @@ Common direct commands:
 All scripts are verified bash 3.2-safe and run in GitHub Actions CI. Run checks locally with a temporary `HOME` so tests never touch your real state or Music:
 
 ```bash
-ruff check --select E9,F seter-shuffle-python/seter_shuffle
+ruff check --target-version py39 --select E4,E7,E9,F,B,FA seter-shuffle-python/seter_shuffle
+ruff check --target-version py39 --select E9,F,FA seter-shuffle-python/tests
 bash -n seter-shuffle-python/*.sh *.sh
 cd seter-shuffle-python
 HOME=/tmp/seter-fake-home python3 -m unittest discover -s tests

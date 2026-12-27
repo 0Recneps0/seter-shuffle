@@ -31,18 +31,20 @@ function, clock and output stream.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Optional, TextIO
+from typing import Any, Callable, Optional, Sequence, TextIO, Union
 
 DEFAULT_POLL_SECONDS = 10
 DEFAULT_TIMEOUT_SECONDS = 900  # 15 minutes: sync takes a while, but never hang forever
 DEFAULT_SETTLE_SECONDS = 90
 BAR_WIDTH = 30
+_DB_RECENT_SECONDS = 300
 
 
 class SyncQueryError(Exception):
@@ -105,7 +107,98 @@ def parse_sync_status(text: str) -> SyncStatus:
     )
 
 
-def render_bar(status: SyncStatus, width: int = BAR_WIDTH) -> str:
+def _fmt_duration(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        mins, secs = divmod(total, 60)
+        return f"{mins}m{secs:02d}s"
+    hours, rem = divmod(total, 3600)
+    mins = rem // 60
+    return f"{hours}h{mins:02d}m"
+
+
+def library_db_mtime(
+    db_paths: Optional[Sequence[Union[Path, str]]] = None,
+) -> Optional[float]:
+    """Return newest mtime among Apple Music library DB files (read-only stat).
+
+    Never opens, parses, locks, or modifies the database. Returns None if
+    none of the candidate paths exist or cannot be stat'd.
+    """
+    if db_paths is None:
+        home = Path.home()
+        candidates: Sequence[Union[Path, str]] = (
+            home / "Music" / "Music" / "Music Library.musiclibrary" / "Library.musicdb",
+            home / "Music" / "iTunes" / "iTunes Library.itl",
+        )
+    else:
+        candidates = db_paths
+    mtimes: list[float] = []
+    for raw_path in candidates:
+        try:
+            st = os.stat(raw_path)
+        except OSError:
+            continue
+        mtimes.append(float(st.st_mtime))
+    return max(mtimes) if mtimes else None
+
+
+def sync_daemon_active(
+    runner: Optional[Callable[..., Any]] = None,
+    daemons: Sequence[str] = ("amplibraryd", "cloudd"),
+) -> Optional[bool]:
+    """Return True if an Apple Music / iCloud sync daemon is running, False if
+    idle, or None if `pgrep` is unavailable/failed.
+    """
+    run = runner if runner is not None else _default_runner
+    saw_clean_miss = False
+    for name in daemons:
+        try:
+            proc = run(["pgrep", "-x", name], timeout=2)
+        except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+            continue
+        except Exception:
+            continue
+        rc = getattr(proc, "returncode", None)
+        if rc == 0:
+            return True
+        if rc == 1:
+            saw_clean_miss = True
+    return False if saw_clean_miss else None
+
+
+def format_signal_summary(
+    daemon_active: Optional[bool],
+    db_mtime: Optional[float],
+    wall_now: float,
+    baseline_mtime: Optional[float] = None,
+) -> str:
+    """Summarize read-only macOS sync signals for the Phase 2 settle bar."""
+    parts: list[str] = []
+    if daemon_active is True:
+        parts.append("amplibraryd active")
+    elif daemon_active is False:
+        parts.append("daemons idle")
+
+    if db_mtime is not None:
+        age = max(0, int(round(wall_now - db_mtime)))
+        updated_during_sync = baseline_mtime is not None and db_mtime > baseline_mtime
+        if updated_during_sync or age <= _DB_RECENT_SECONDS:
+            parts.append(f"DB updated {age}s ago")
+        else:
+            parts.append("DB idle")
+
+    return ", ".join(parts) if parts else "signals unavailable"
+
+
+def render_bar(
+    status: SyncStatus,
+    width: int = BAR_WIDTH,
+    elapsed_seconds: Optional[float] = None,
+    eta_seconds: Optional[float] = None,
+) -> str:
     """One progress line from a measured status, never invented.
 
     The fraction is (total - pending) / total: tracks with no
@@ -127,7 +220,33 @@ def render_bar(status: SyncStatus, width: int = BAR_WIDTH) -> str:
         tail = f"{status.pending} tracks waiting to upload"
     if status.unknown:
         tail += f" ({status.unknown} unknown)"
-    return f"iCloud sync: [{bar}] {done}/{status.total} · {tail}"
+    line = f"iCloud sync: [{bar}] {done}/{status.total} · {tail}"
+    if elapsed_seconds is not None:
+        line += f" · elapsed {_fmt_duration(elapsed_seconds)}"
+    if eta_seconds is not None:
+        line += f" · ETA {_fmt_duration(eta_seconds)}"
+    return line
+
+
+def render_settle_bar(
+    elapsed_settle: float,
+    total_settle: float,
+    signal_summary: str = "",
+    width: int = BAR_WIDTH,
+) -> str:
+    """Render Phase 2 post-upload iCloud propagation wait countdown bar."""
+    total_i = max(1, int(round(total_settle)))
+    elapsed_i = min(total_i, max(0, int(round(elapsed_settle))))
+    frac = min(1.0, max(0.0, elapsed_settle / max(1e-9, total_settle)))
+    filled = min(width, max(0, round(frac * width)))
+    bar = "█" * filled + "░" * (width - filled)
+    line = (
+        f"iCloud propagation wait (est.): [{bar}] "
+        f"{elapsed_i}s/{total_i}s · upload queue empty"
+    )
+    if signal_summary:
+        line += f" · {signal_summary}"
+    return line
 
 
 def default_bridge_path() -> Path:
@@ -205,6 +324,9 @@ def wait_for_sync(
     clock_fn: Callable[[], float] = time.monotonic,
     out: Optional[TextIO] = None,
     tty: bool = True,
+    db_mtime_fn: Optional[Callable[[], Optional[float]]] = None,
+    daemon_active_fn: Optional[Callable[[], Optional[bool]]] = None,
+    wall_clock_fn: Callable[[], float] = time.time,
 ) -> SyncResult:
     """Poll until the library is synced, or the cap, or a Ctrl-C.
 
@@ -216,6 +338,8 @@ def wait_for_sync(
     resumes the bar instead of declaring a false sync.
     """
     stream = out if out is not None else sys.stdout
+    db_probe = db_mtime_fn if db_mtime_fn is not None else library_db_mtime
+    daemon_probe = daemon_active_fn if daemon_active_fn is not None else sync_daemon_active
     start = clock_fn()
     deadline = start + max(0, timeout_seconds)
     polls = 0
@@ -249,29 +373,37 @@ def wait_for_sync(
             polls=polls, elapsed_seconds=clock_fn() - start,
         )
     last = status
+    baseline_mtime = db_probe()
     settle_until: Optional[float] = None
+    settle_start = 0.0
+    queue_start_time: Optional[float] = None
+    queue_start_pending: Optional[int] = None
+    last_len = 0
     try:
         while True:
             now = clock_fn()
             if last.pending == 0:
                 if settle_until is None:
+                    if tty and last_len > 0:
+                        stream.write("\n")
+                        last_len = 0
                     if settle_seconds > 0:
                         stream.write(
                             "no tracks waiting to upload — giving iCloud a moment "
                             "to finish the playlist sync…\n"
                         )
                         stream.flush()
+                    settle_start = now
                     settle_until = now + max(0, settle_seconds)
                 if now >= settle_until:
-                    line = render_bar(last)
-                    _emit(stream, line, tty)
+                    line = render_bar(last, elapsed_seconds=now - start)
+                    last_len = _emit(stream, line, tty, last_len)
                     return SyncResult(
                         SyncOutcome.SYNCED, last,
                         f"upload queue empty: {last.total}/{last.total} tracks, "
                         f"none waiting to upload. Playlist order on your "
-                        f"phone cannot be measured from here; check the top "
-                        f"of the playlist on your phone to confirm the new "
-                        f"order landed before trusting it.",
+                        f"phone cannot be verified remotely; check the top "
+                        f"of the playlist on your phone before trusting it.",
                         polls=polls, elapsed_seconds=clock_fn() - start,
                     )
                 if now >= deadline:
@@ -279,10 +411,22 @@ def wait_for_sync(
                         SyncOutcome.SYNCED, last,
                         "upload queue empty: no tracks waiting to upload "
                         "(settle window cut short by the time cap). "
-                        "Playlist order on your phone cannot be measured "
-                        "from here; check the playlist top on your phone.",
+                        "Playlist order on your phone cannot be verified "
+                        "remotely; check the playlist top on your phone.",
                         polls=polls, elapsed_seconds=clock_fn() - start,
                     )
+                signal_summary = format_signal_summary(
+                    daemon_probe(),
+                    db_probe(),
+                    wall_clock_fn(),
+                    baseline_mtime,
+                )
+                settle_line = render_settle_bar(
+                    now - settle_start,
+                    float(settle_seconds),
+                    signal_summary=signal_summary,
+                )
+                last_len = _emit(stream, settle_line, tty, last_len)
                 wait = min(poll_seconds, settle_until - now, deadline - now)
                 sleep_fn(max(0.0, wait))
                 try:
@@ -292,16 +436,40 @@ def wait_for_sync(
                         SyncOutcome.SYNCED, last,
                         "upload queue was empty at the last check (lost "
                         "contact with Music during the settle window). "
-                        "Playlist order on your phone cannot be measured "
-                        "from here; check the playlist top on your phone.",
+                        "Playlist order on your phone cannot be verified "
+                        "remotely; check the playlist top on your phone.",
                         polls=polls, elapsed_seconds=clock_fn() - start,
                     )
                 polls += 1
                 if status.pending > 0:
                     settle_until = None
+                    queue_start_time = None
+                    queue_start_pending = None
                 last = status
                 continue
-            _emit(stream, render_bar(last), tty)
+
+            if queue_start_time is None or (
+                queue_start_pending is not None and last.pending > queue_start_pending
+            ):
+                queue_start_time = now
+                queue_start_pending = last.pending
+            eta_seconds: Optional[float] = None
+            if queue_start_pending is not None and queue_start_time is not None:
+                dropped = queue_start_pending - last.pending
+                dt = now - queue_start_time
+                if dropped > 0 and dt > 0:
+                    eta_seconds = last.pending / (dropped / dt)
+
+            last_len = _emit(
+                stream,
+                render_bar(
+                    last,
+                    elapsed_seconds=now - start,
+                    eta_seconds=eta_seconds,
+                ),
+                tty,
+                last_len,
+            )
             if now >= deadline:
                 cap = (
                     f"{timeout_seconds // 60} min"
@@ -337,12 +505,15 @@ def wait_for_sync(
         )
 
 
-def _emit(stream: TextIO, line: str, tty: bool) -> None:
+def _emit(stream: TextIO, line: str, tty: bool, last_len: int = 0) -> int:
     if tty:
-        stream.write("\r" + line)
-    else:
-        stream.write(line + "\n")
+        pad = max(0, last_len - len(line))
+        stream.write("\r" + line + (" " * pad))
+        stream.flush()
+        return len(line)
+    stream.write(line + "\n")
     stream.flush()
+    return 0
 
 
 def one_shot_status(query_fn: Callable[[], SyncStatus]) -> tuple[int, str]:
@@ -359,7 +530,7 @@ def one_shot_status(query_fn: Callable[[], SyncStatus]) -> tuple[int, str]:
         return 0, (
             f"upload queue empty ({status.total} tracks, none waiting "
             f"to upload). Playlist order on your phone cannot be "
-            f"measured from here; check the playlist top on your phone."
+            f"verified remotely; check the playlist top on your phone."
         )
     return 1, (
         f"iCloud sync: {status.pending} track(s) waiting to upload "
@@ -367,9 +538,18 @@ def one_shot_status(query_fn: Callable[[], SyncStatus]) -> tuple[int, str]:
     )
 
 
-def _env_int(name: str, default: int, lo: int, hi: int) -> int:
-    import os
+def prompt_phone_confirmation(
+    input_fn: Callable[[str], str] = input,
+) -> bool:
+    """Ask the user whether they confirmed the new playlist order on their phone."""
+    try:
+        answer = input_fn("Press Enter after confirming order on phone (or s to skip): ")
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer.strip().lower() not in {"s", "skip", "n", "no"}
 
+
+def _env_int(name: str, default: int, lo: int, hi: int) -> int:
     raw = os.environ.get(name)
     if raw is None:
         return default
@@ -386,7 +566,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Watch the iCloud Music Library upload queue until "
         "nothing is waiting to upload (or the time cap). Playlist "
-        "order on the phone cannot be measured from here. "
+        "order on the phone cannot be verified remotely. "
         "Read-only: it never touches a playlist."
     )
     parser.add_argument("--bridge", default=None, help="path to sync-status.applescript")
@@ -396,6 +576,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--settle-seconds", type=int, default=None)
     parser.add_argument("--once", action="store_true", help="one reading, no waiting")
     parser.add_argument("--no-bar", action="store_true", help="plain lines, never redraw")
+    parser.add_argument(
+        "--confirm-phone",
+        action="store_true",
+        help="prompt to confirm playlist order on phone after upload queue empties",
+    )
     args = parser.parse_args(argv)
 
     poll = args.poll_seconds if args.poll_seconds is not None else _env_int(
@@ -428,6 +613,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             timeout_seconds=timeout,
             settle_seconds=settle,
             tty=tty,
+            db_mtime_fn=library_db_mtime,
+            daemon_active_fn=sync_daemon_active,
         )
     except KeyboardInterrupt:
         print("sync check stopped.")
@@ -435,6 +622,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if tty:
         print()
     print(result.message)
+    if args.confirm_phone and result.outcome == SyncOutcome.SYNCED:
+        if prompt_phone_confirmation():
+            print("Phone playlist order confirmed by user.")
+        else:
+            print("Phone order check skipped — verify the playlist top on your phone.")
     return {
         SyncOutcome.SYNCED: 0,
         SyncOutcome.PARTIAL: 1,

@@ -1,8 +1,8 @@
 """Single source of truth for SeTeR Shuffle's 25 persisted options.
 
 Centralizes schema metadata, env-var names, validation, atomic file
-writes, env-override locking, and JSON serialization for both the
-Options web page (`options_page.py`) and `run.sh` (`options-state`,
+writes, env-override locking, and JSON serialization for the
+terminal UI (`terminal_ui.py`) and `run.sh` (`options-state`,
 `options-set`, and `options_page_overrides_json`).
 
 Standard library only. CLI entry point:
@@ -693,6 +693,12 @@ def get_option_value(
             env_val = source.get(env_var, "")
             if env_val:
                 return env_val
+        elif key == "flow_shape":
+            env_val = source.get(env_var, "").strip().lower()
+            if env_val:
+                if env_val in spec["choices"]:
+                    return env_val
+                return spec["default"]
         raw = _read_first_line(directory / meta["file"]).lower()
         if raw in spec["choices"]:
             return raw

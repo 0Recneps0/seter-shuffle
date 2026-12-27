@@ -31,10 +31,15 @@ from seter_shuffle.sync_progress import (
     SyncOutcome,
     SyncQueryError,
     SyncStatus,
+    format_signal_summary,
+    library_db_mtime,
     one_shot_status,
     parse_sync_status,
+    prompt_phone_confirmation,
     query_sync_status,
     render_bar,
+    render_settle_bar,
+    sync_daemon_active,
     wait_for_sync,
 )
 
@@ -480,6 +485,144 @@ class MainTests(unittest.TestCase):
         self._stub(OSASCRIPT_STUB)
         proc = self._run_module(["--once", "--bridge", str(self.base / "nope.applescript")])
         self.assertEqual(proc.returncode, 3)
+
+    def test_confirm_phone_flag_prompts_on_synced(self):
+        self._stub(OSASCRIPT_STUB)
+        self.json_file.write_text(js(total=20))
+        env = dict(self.env, SYNC_STUB_JSON=str(self.json_file))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "seter_shuffle.sync_progress",
+                "--poll-seconds",
+                "1",
+                "--timeout-seconds",
+                "60",
+                "--settle-seconds",
+                "0",
+                "--no-bar",
+                "--confirm-phone",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
+            env=env,
+            input="\n",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("Press Enter after confirming order on phone", proc.stdout)
+        self.assertIn("Phone playlist order confirmed by user.", proc.stdout)
+
+
+class SignalHelpersAndPhase2Tests(unittest.TestCase):
+    def test_library_db_mtime_reads_without_modifying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = Path(tmp) / "Library.musicdb"
+            p2 = Path(tmp) / "iTunes Library.itl"
+            self.assertIsNone(library_db_mtime([p1, p2]))
+            p1.write_bytes(b"db-bytes")
+            os.utime(p1, (1000.0, 1000.0))
+            p2.write_bytes(b"itl-bytes")
+            os.utime(p2, (2000.0, 2000.0))
+            self.assertEqual(library_db_mtime([p1, p2]), 2000.0)
+            self.assertEqual(p1.read_bytes(), b"db-bytes")
+
+    def test_sync_daemon_active_states(self):
+        def active_runner(args, timeout):
+            return FakeProc(0 if args[-1] == "amplibraryd" else 1)
+
+        def idle_runner(args, timeout):
+            return FakeProc(1)
+
+        def missing_runner(args, timeout):
+            raise FileNotFoundError("pgrep")
+
+        self.assertIs(sync_daemon_active(runner=active_runner), True)
+        self.assertIs(sync_daemon_active(runner=idle_runner), False)
+        self.assertIsNone(sync_daemon_active(runner=missing_runner))
+
+    def test_format_signal_summary_variants(self):
+        self.assertEqual(
+            format_signal_summary(True, 995.0, 1000.0),
+            "amplibraryd active, DB updated 5s ago",
+        )
+        self.assertEqual(
+            format_signal_summary(False, 100.0, 1000.0),
+            "daemons idle, DB idle",
+        )
+        self.assertEqual(
+            format_signal_summary(None, None, 1000.0),
+            "signals unavailable",
+        )
+
+    def test_phase1_eta_and_phase2_settle_bar_with_honesty_invariant(self):
+        result, text, _, _ = run_wait(
+            [st(total=10, waiting=6), st(total=10, waiting=4), st(total=10)],
+            poll_seconds=10,
+            timeout_seconds=900,
+            settle_seconds=30,
+            tty=False,
+            db_mtime_fn=lambda: 996.0,
+            daemon_active_fn=lambda: True,
+            wall_clock_fn=lambda: 1000.0,
+        )
+        self.assertEqual(result.outcome, SyncOutcome.SYNCED)
+        self.assertIn("elapsed 10s · ETA 20s", text)
+        self.assertIn("iCloud propagation wait (est.):", text)
+        self.assertIn("0s/30s · upload queue empty · amplibraryd active, DB updated 4s ago", text)
+        self.assertIn("20s/30s", text)
+
+        lowered = result.message.lower()
+        self.assertNotIn("safe on phone", lowered)
+        self.assertNotIn("safe to use your phone", lowered)
+        self.assertNotIn("order landed on phone", lowered)
+        self.assertIn("cannot be verified remotely", lowered)
+        self.assertIn("phone", lowered)
+
+    def test_pending_resumes_from_phase2_settle_back_to_phase1(self):
+        result, text, _, _ = run_wait(
+            [
+                st(total=10, waiting=2),
+                st(total=10),
+                st(total=10, waiting=3),
+                st(total=10),
+            ],
+            poll_seconds=10,
+            timeout_seconds=900,
+            settle_seconds=20,
+            tty=False,
+            db_mtime_fn=lambda: None,
+            daemon_active_fn=lambda: False,
+        )
+        self.assertEqual(result.outcome, SyncOutcome.SYNCED)
+        self.assertIn("iCloud propagation wait (est.):", text)
+        self.assertIn("3 tracks waiting to upload", text)
+
+    def test_render_bar_optional_elapsed_eta_and_settle_bar(self):
+        bar = render_bar(
+            st(total=10, waiting=5), width=10, elapsed_seconds=12, eta_seconds=12
+        )
+        self.assertEqual(
+            bar,
+            "iCloud sync: [█████░░░░░] 5/10 · 5 tracks waiting to upload · elapsed 12s · ETA 12s",
+        )
+        settle = render_settle_bar(15, 30, "DB idle", width=10)
+        self.assertEqual(
+            settle,
+            "iCloud propagation wait (est.): [█████░░░░░] 15s/30s · upload queue empty · DB idle",
+        )
+
+    def test_prompt_phone_confirmation_choices(self):
+        self.assertTrue(prompt_phone_confirmation(lambda _p: ""))
+        self.assertFalse(prompt_phone_confirmation(lambda _p: "s"))
+        self.assertFalse(prompt_phone_confirmation(lambda _p: "skip"))
+
+        def raise_eof(_p):
+            raise EOFError
+
+        self.assertFalse(prompt_phone_confirmation(raise_eof))
 
 
 if __name__ == "__main__":

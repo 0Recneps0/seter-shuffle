@@ -1,13 +1,17 @@
 # SeTeR Shuffle, Python core (v4.0)
 
-This tree is the **v4.0 stable tree**, promoted from `experimental`
-on 2026-12-23 on top of the v3.5 stable baseline (which merged
-Claude's v3.0.11 candidate into the 2026-11-19 experimental staging).
-It adds measured audio features (ReccoBeats, Apple/Deezer 30s preview
-analysis, Deezer panel-only metadata), full 25-option parity across
-`run.sh` and the local Options web page (with read-only Data & Fetch
-actions), Flow ordering speedups and compound-genre fixes, live progress
-logging, and the modularized `options.py` / `features_*` architecture.
+This tree is the **v4.0 tree** on `experimental`, built on top of the
+v3.5 stable baseline. It provides measured audio features (ReccoBeats,
+Apple/Deezer 30s preview analysis, Deezer panel-only metadata with
+graceful sunset handling), a consolidated terminal UI (`run.sh menu`
+choices `1`–`17` with `options_page.py` retired, `? <#>` explanations,
+and `p` sort-mapping `selfprobe` green/yellow/red status), unified
+`fetch-data` with live inline progress bars, two-phase iCloud sync
+progress, Flow arc visualization and `--why` explainers, custom Flow
+presets, read-only duplicate/metadata `hygiene` advisor, read-only
+`snapshots` browser, Cloud-LLM `smart-playlist` (Gemini API key or
+zero-key prompt export/import), the signed `SeTeR Shuffle Daily.app`
+launchd wrapper, and `daily-status` missed/blocked alerts.
 The v2.6 AppleScript build on `main` is not edited by this tree; it is
 only disabled, by an explicit migration step, when the user runs the
 one-click installer below.

@@ -79,7 +79,7 @@ class DailyLockAndCadenceTests(_Base):
     def test_junk_cadence_value_means_off(self) -> None:
         for t in TARGETS:
             self.write_mapping(t, 1)
-        r = self.run_daily({"SETER_PROBE_MAX_AGE_HOURS": "soon"})
+        self.run_daily({"SETER_PROBE_MAX_AGE_HOURS": "soon"})
         self.assertEqual(len(self.probe_calls()), 3)
 
     # ---- lock ---------------------------------------------------------

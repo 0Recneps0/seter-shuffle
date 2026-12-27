@@ -60,6 +60,20 @@ class OneClickFixTest(unittest.TestCase):
         user, the exact invocation that died at Step 1 on the Mac."""
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
+            src = base / "src"
+            src.mkdir()
+            for path in ROOT.glob("*.sh"):
+                shutil.copy2(path, src / path.name)
+            cmd_file = ROOT / "SeTeR-Shuffle-Install.command"
+            if cmd_file.is_file():
+                shutil.copy2(cmd_file, src / cmd_file.name)
+            (src / "bridge").mkdir()
+            for path in (ROOT / "bridge").glob("*.applescript"):
+                shutil.copy2(path, src / "bridge" / path.name)
+            (src / "seter_shuffle").mkdir()
+            for path in (ROOT / "seter_shuffle").glob("*.py"):
+                shutil.copy2(path, src / "seter_shuffle" / path.name)
+
             install = base / "install"
             agents = base / "agents"
             state = base / "state"
@@ -74,7 +88,7 @@ class OneClickFixTest(unittest.TestCase):
             env["SETER_LAUNCHAGENTS_DIR"] = str(agents)
             env["SETER_STATE_DIR"] = str(state)
             result = subprocess.run(
-                ["bash", str(ROOT / "install-or-update.sh"), "--yes"],
+                ["bash", str(src / "install-or-update.sh"), "--yes"],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -86,6 +100,12 @@ class OneClickFixTest(unittest.TestCase):
             self.assertEqual(
                 (install / "installed-version.txt").read_text().strip(), "4.0"
             )
+            for path in ROOT.glob("*.sh"):
+                self.assertEqual(
+                    path.stat().st_mode & 0o777,
+                    0o644,
+                    f"{path.name} mode flipped from 0644",
+                )
 
     def test_chmod_self_restores_execute_bits(self):
         """Copy the tree with modes stripped to 644, run the copy,

@@ -26,11 +26,19 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, Union
 
 from .options import SCHEMA_BY_KEY, SETTINGS_SCHEMA, options_dir, state_dict
+from .state_reports import (
+    DAILY_PLIST_LABEL,
+    _parse_daily_plist,
+    _parse_line_timestamp,
+    _resolve_now_datetime,
+    format_selfprobe_statuses,
+    selfprobe_statuses,
+)
 
 # Expected end of Deezer's unauthenticated public API.
 DEEZER_SUNSET_MONTH = date(2027, 1, 31)
@@ -242,26 +250,96 @@ def _extract_timestamp(line: str) -> str:
 
 @dataclass(frozen=True)
 class DailySummary:
-    status: str  # "ok" | "failed" | "running" | "blocked" | "none"
+    status: str  # "ok" | "failed" | "running" | "blocked" | "missed" | "none"
     summary: str
 
 
 def read_daily_summary(
-    state_dir: Path, launchagents_dir: Optional[Path] = None
+    state_dir: Path,
+    launchagents_dir: Optional[Path] = None,
+    *,
+    now: Optional[Union[datetime, float, int]] = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> DailySummary:
     """Summarize the latest daily run from daily.log without modifying state."""
+    source_env = os.environ if env is None else env
     log_path = state_dir / "daily.log"
     plist_hint = ""
+    plist_info: dict[str, Any] = {"present": False}
     if launchagents_dir is not None:
-        plist = launchagents_dir / "com.seter.python.daily.plist"
+        plist = launchagents_dir / f"{DAILY_PLIST_LABEL}.plist"
         if not plist.is_file():
             plist_hint = " (no launchd plist)"
+        else:
+            plist_info = _parse_daily_plist(plist)
+
+    lines: list[str] = []
+    if log_path.is_file():
+        lines = _tail_lines(log_path)
+
+    if lines and any("Operation not permitted" in ln for ln in lines[-100:]):
+        start_idx_blk = -1
+        for i in range(len(lines) - 1, -1, -1):
+            if "daily run starting" in lines[i]:
+                start_idx_blk = i
+                break
+        if start_idx_blk != -1:
+            when = _extract_timestamp(lines[start_idx_blk]) or "unknown time"
+            return DailySummary(
+                "blocked",
+                f"blocked {when} (Operation not permitted — check TCC/launchd)",
+            )
+        return DailySummary(
+            "blocked",
+            "launchd permission error (TCC) — check Full Disk Access",
+        )
+
+    def _missed_window() -> Optional[str]:
+        if (
+            not plist_info.get("present")
+            or plist_info.get("hour") is None
+            or plist_info.get("minute") is None
+        ):
+            return None
+        now_dt = _resolve_now_datetime(now, source_env)
+        today_sched = now_dt.replace(
+            hour=plist_info["hour"],
+            minute=plist_info["minute"],
+            second=0,
+            microsecond=0,
+        )
+        latest_sched = (
+            today_sched
+            if now_dt >= today_sched
+            else today_sched - timedelta(days=1)
+        )
+        if now_dt < latest_sched + timedelta(minutes=15):
+            return None
+        window_start = latest_sched - timedelta(minutes=5)
+        for ln in lines:
+            if "daily run starting" not in ln:
+                continue
+            ts_dt = _parse_line_timestamp(ln)
+            if ts_dt is not None and ts_dt >= window_start:
+                return None
+        return latest_sched.strftime("%Y-%m-%d %H:%M")
 
     if not log_path.is_file():
+        missed = _missed_window()
+        if missed:
+            return DailySummary(
+                "missed",
+                f"MISSED {missed} (no daily log yet) — run `daily-status`",
+            )
         return DailySummary("none", f"no daily log yet{plist_hint}")
 
-    lines = _tail_lines(log_path)
     if not lines:
+        missed = _missed_window()
+        if missed:
+            return DailySummary(
+                "missed",
+                f"MISSED {missed} (daily.log empty) — run `daily-status`",
+            )
         return DailySummary("none", f"daily.log is empty{plist_hint}")
 
     start_idx = -1
@@ -271,20 +349,16 @@ def read_daily_summary(
             break
 
     if start_idx == -1:
-        if any("Operation not permitted" in ln for ln in lines[-30:]):
+        missed = _missed_window()
+        if missed:
             return DailySummary(
-                "blocked",
-                "launchd permission error (TCC) — check Full Disk Access",
+                "missed",
+                f"MISSED {missed} — run `daily-status`",
             )
         return DailySummary("none", f"no run recorded yet{plist_hint}")
 
     recent = lines[start_idx:]
     when = _extract_timestamp(recent[0]) or "unknown time"
-    if any("Operation not permitted" in ln for ln in recent):
-        return DailySummary(
-            "blocked",
-            f"blocked {when} (Operation not permitted — check TCC/launchd)",
-        )
     for line in recent:
         if "DAILY FAILED" in line:
             return DailySummary(
@@ -292,6 +366,12 @@ def read_daily_summary(
                 f"FAILED {when} — run `daily-status` or inspect daily.log",
             )
         if "daily run done" in line:
+            missed = _missed_window()
+            if missed:
+                return DailySummary(
+                    "missed",
+                    f"MISSED {missed} (last ok {when}) — run `daily-status`",
+                )
             return DailySummary("ok", f"ok {when}{plist_hint}")
     return DailySummary(
         "running",
@@ -436,7 +516,7 @@ def read_last_sync_summary(state_dir: Path) -> str:
                     best_ts = ts
                     best_text = f"last logged {ts}: {clean}" if ts else f"last logged: {clean}"
                 break
-    return best_text or "on-demand (option 11; never auto-polls Music)"
+    return best_text or "on-demand (option 10; never auto-polls Music)"
 
 
 def deezer_reminder(today: Optional[date] = None) -> tuple[str, str]:
@@ -446,7 +526,7 @@ def deezer_reminder(today: Optional[date] = None) -> tuple[str, str]:
         days_left = (DEEZER_SUNSET_MONTH - now).days
         return (
             "warn",
-            f"unauth API ends Jan 2027 (~{days_left}d) — backfill via 12 > 4",
+            f"unauth API ends Jan 2027 (~{days_left}d) — backfill via 9 > 5",
         )
     return (
         "dim",
@@ -469,7 +549,7 @@ def render_status_header(
     daily = read_daily_summary(state_dir, launchagents_dir=launchagents_dir)
     if daily.status == "ok":
         daily_val = pal.wrap(pal.bold_green, daily.summary)
-    elif daily.status in ("failed", "blocked"):
+    elif daily.status in ("failed", "blocked", "missed"):
         daily_val = pal.wrap(pal.bold_red, daily.summary)
     elif daily.status == "running":
         daily_val = pal.wrap(pal.yellow, daily.summary)
@@ -592,6 +672,55 @@ def reset_info_for_choice(choice: str) -> Optional[tuple[int, str, str, str, str
     return num, key, default_reset_arg(key), display_label, spec["env_var"]
 
 
+def explain_option(choice_or_key: str) -> Optional[str]:
+    """Return a readable explanation of one setting from SETTINGS_SCHEMA."""
+    raw = (choice_or_key or "").strip()
+    if not raw:
+        return None
+    key: Optional[str] = None
+    if raw.isascii() and raw.isdigit():
+        key = _KEY_BY_CHOICE.get(int(raw))
+    elif raw in SCHEMA_BY_KEY:
+        key = raw
+    else:
+        lowered = raw.lower()
+        for candidate in SCHEMA_BY_KEY:
+            if candidate.lower() == lowered:
+                key = candidate
+                break
+    if key is None:
+        return None
+    spec = SCHEMA_BY_KEY[key]
+    choice, display_label, _act, unit = OPTION_MENU_META[key]
+    default_txt = _format_option_value(spec, spec["default"], unit)
+    lines = [
+        f"Option #{choice} — {display_label} ({key})",
+        f"  {spec['desc']}",
+        f"  Default: {default_txt} · Env var: {spec['env_var']}",
+    ]
+    if spec["kind"] == "number":
+        lines.append(f"  Allowed range: {spec['min']}..{spec['max']}")
+    elif spec["kind"] == "enum":
+        lines.append("  Choices: " + ", ".join(spec["choices"]))
+    return "\n".join(lines)
+
+
+def _default_state_dir(env: Mapping[str, str]) -> Path:
+    raw = env.get("SETER_STATE_DIR")
+    if raw:
+        return Path(raw)
+    home = env.get("HOME") or str(Path.home())
+    return Path(home) / "Library" / "Logs" / "seter-shuffle-python"
+
+
+def _default_launchagents_dir(env: Mapping[str, str]) -> Path:
+    raw = env.get("SETER_LAUNCHAGENTS_DIR")
+    if raw:
+        return Path(raw)
+    home = env.get("HOME") or str(Path.home())
+    return Path(home) / "Library" / "LaunchAgents"
+
+
 def render_options_panel(
     directory: Optional[Path] = None,
     env: Optional[Mapping[str, str]] = None,
@@ -600,6 +729,10 @@ def render_options_panel(
     use_color: bool = False,
     width: int = 78,
     show_actions: bool = True,
+    state_dir: Optional[Path] = None,
+    launchagents_dir: Optional[Path] = None,
+    show_selfprobe: bool = True,
+    now: Optional[Union[datetime, float, int]] = None,
 ) -> str:
     """Render the grouped, searchable 25-option box table + compact action key."""
     pal = _Palette(use_color)
@@ -682,6 +815,28 @@ def render_options_panel(
             )
         )
 
+    if show_selfprobe and not query.strip():
+        resolved_state = (
+            state_dir if state_dir is not None else _default_state_dir(source_env)
+        )
+        resolved_agents = (
+            launchagents_dir
+            if launchagents_dir is not None
+            else _default_launchagents_dir(source_env)
+        )
+        statuses = selfprobe_statuses(
+            resolved_state,
+            base_dir,
+            resolved_agents,
+            now=now,
+            env=source_env,
+        )
+        if statuses:
+            rows.append("")
+            rows.append(pal.wrap(pal.bold, "Sort-mapping (selfprobe)"))
+            for sline in format_selfprobe_statuses(statuses, use_color=use_color):
+                rows.append("  " + sline)
+
     lines = _box_lines(title, rows, width=width, pal=pal)
 
     if show_actions:
@@ -706,7 +861,13 @@ def render_options_panel(
         lines.append(
             pal.wrap(
                 pal.dim,
-                "  f <word> filter · a show all · r <#> reset default",
+                "  f <word> filter · a show all · r <#> reset default · ? <#> explain option",
+            )
+        )
+        lines.append(
+            pal.wrap(
+                pal.bold_cyan,
+                "  p) Probe sort-mapping (one or all yellow/red)",
             )
         )
         lines.append(pal.wrap(pal.bold_cyan, "  0) Back"))
@@ -742,9 +903,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_opt.add_argument("--filter", dest="query", default="")
     p_opt.add_argument("--width", type=int, default=0)
     p_opt.add_argument("--no-actions", action="store_true")
+    p_opt.add_argument("--state-dir", default="")
+    p_opt.add_argument("--launchagents-dir", default="")
 
     p_rst = sub.add_parser("reset-default", help="lookup default reset metadata")
     p_rst.add_argument("choice")
+
+    p_exp = sub.add_parser("explain", help="explain one option from schema")
+    p_exp.add_argument("choice")
 
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -787,12 +953,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.width > 0
             else _default_terminal_width()
         )
+        sdir = Path(args.state_dir) if args.state_dir else None
+        adir = Path(args.launchagents_dir) if args.launchagents_dir else None
         sys.stdout.write(
             render_options_panel(
                 query=args.query,
                 use_color=args.color,
                 width=width,
                 show_actions=not args.no_actions,
+                state_dir=sdir,
+                launchagents_dir=adir,
             )
         )
         return 0
@@ -808,6 +978,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 1
         num, key, reset_arg, label, env_var = info
         print(f"{num}\t{key}\t{reset_arg}\t{label}\t{env_var}")
+        return 0
+
+    if args.cmd == "explain":
+        text = explain_option(args.choice)
+        if text is None:
+            print(
+                f"unknown option: {args.choice}. Try a number from 1 to 25.",
+                file=sys.stderr,
+            )
+            return 1
+        print(text)
         return 0
 
     return 2

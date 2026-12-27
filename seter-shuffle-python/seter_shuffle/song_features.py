@@ -100,6 +100,7 @@ from typing import Callable, Mapping, Sequence
 
 from .features_deezer import (
     _DEEZER_FEAT,
+    DeezerApiDeprecated,
     LookupFailed,
     deezer_lookup,
     deezer_preview_lookup,
@@ -153,7 +154,9 @@ from .features_store import (
     default_http_get,
     default_http_get_bytes,
     fuse_sources,
+    load_feature_entries_readonly,
     load_spotify_cache,
+    load_spotify_cache_indexed,
     normalize_name,
     prioritize_tracks,
     spotify_id_for,
@@ -184,6 +187,7 @@ __all__ = [
     "SOURCES",
     "VOTING_SOURCES",
     "DecodeRunner",
+    "DeezerApiDeprecated",
     "FeatureStore",
     "FusedFeatures",
     "HttpGet",
@@ -203,7 +207,9 @@ __all__ = [
     "fetch_previews",
     "fetch_reccobeats",
     "fuse_sources",
+    "load_feature_entries_readonly",
     "load_spotify_cache",
+    "load_spotify_cache_indexed",
     "normalize_name",
     "preview_energy_from_metrics",
     "prioritize_tracks",
@@ -227,6 +233,8 @@ def fetch_reccobeats(
     refresh: bool = False,
     today: str | None = None,
     log: Callable[[str], None] | None = None,
+    _title_index: Mapping[str, Sequence[tuple[frozenset[str], str]]] | None = None,
+    progress: Callable[[int, int, str, str], None] | None = None,
 ) -> dict[str, int]:
     """Batch-fetch ReccoBeats features for tracks with a Spotify match.
 
@@ -238,16 +246,31 @@ def fetch_reccobeats(
     """
     get = http_get or default_http_get
     doze = sleep or time.sleep
-    stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
-             "no_match": 0, "skipped": 0}
-    title_index = _build_spotify_title_index(spotify_map) if spotify_map else None
+    stats = {
+        "checked": 0, "cached": 0, "cached_hit": 0, "miss_cached": 0,
+        "fetched": 0, "failed": 0, "no_match": 0, "skipped": 0,
+    }
+    title_index = (
+        _title_index
+        if _title_index is not None
+        else (_build_spotify_title_index(spotify_map) if spotify_map else None)
+    )
+    id_memo: dict[tuple[str, str], str | None] = {}
     pending: list[tuple[Track, str]] = []
     for track in prioritize_tracks(tracks):
         stats["checked"] += 1
         if not refresh and store.has_source(track, "reccobeats"):
             stats["cached"] += 1
+            stats["cached_hit"] += 1
             continue
-        spotify_id = spotify_id_for(track, spotify_map, _title_index=title_index)
+        memo_key = (normalize_name(track.name), normalize_name(track.artist))
+        if memo_key in id_memo:
+            spotify_id = id_memo[memo_key]
+        else:
+            spotify_id = spotify_id_for(
+                track, spotify_map, _title_index=title_index
+            )
+            id_memo[memo_key] = spotify_id
         if spotify_id is None:
             stats["no_match"] += 1
             continue
@@ -255,13 +278,15 @@ def fetch_reccobeats(
             stats["skipped"] += 1
             continue
         pending.append((track, spotify_id))
+    total_pending = len(pending)
     if log is not None:
         log(
-            f"reccobeats: {len(pending)} songs to fetch "
+            f"reccobeats: {total_pending} songs to fetch "
             f"({stats['cached']} cached, {stats['no_match']} no Spotify match; "
             "Flow-eligible/favorites/most-played first)"
         )
-    for i in range(0, len(pending), _RECCO_BATCH):
+    done_count = 0
+    for i in range(0, total_pending, _RECCO_BATCH):
         batch = pending[i : i + _RECCO_BATCH]
         ids = ",".join(sid for _t, sid in batch)
         url = f"{RECCOBEATS_BASE}/v1/audio-features?ids={ids}"
@@ -281,11 +306,17 @@ def fetch_reccobeats(
         batch_fetched = 0
         batch_failed = 0
         for track, spotify_id in batch:
+            done_count += 1
             raw = by_spotify.get(spotify_id)
             energy = _num(raw.get("energy")) if raw else None
             if raw is None or energy is None:
                 stats["failed"] += 1
                 batch_failed += 1
+                if progress is not None:
+                    progress(
+                        done_count, total_pending,
+                        f"{track.artist} - {track.name}", "missing",
+                    )
                 continue
             feature = SourceFeature(
                 source="reccobeats",
@@ -301,16 +332,23 @@ def fetch_reccobeats(
             if store.put_source(track, feature, force=refresh):
                 stats["fetched"] += 1
                 batch_fetched += 1
+                outcome = "fetched"
             else:
                 stats["skipped"] += 1
+                outcome = "skipped"
+            if progress is not None:
+                progress(
+                    done_count, total_pending,
+                    f"{track.artist} - {track.name}", outcome,
+                )
         if log is not None:
-            done = min(i + _RECCO_BATCH, len(pending))
+            done = min(i + _RECCO_BATCH, total_pending)
             log(
-                f"reccobeats [{done}/{len(pending)}]: "
+                f"reccobeats [{done}/{total_pending}]: "
                 f"+{batch_fetched} fetched, {batch_failed} missing "
                 f"(total {stats['fetched']} fetched)"
             )
-        if i + _RECCO_BATCH < len(pending):
+        if i + _RECCO_BATCH < total_pending:
             doze(_RECCO_DELAY)
     return stats
 
@@ -327,6 +365,7 @@ def fetch_previews(
     log: Callable[[str], None] | None = None,
     analyzer: Callable[[str | Path], "SourceFeature | None"] | None = None,
     deezer_fallback: bool = False,
+    progress: Callable[[int, int, str, str], None] | None = None,
 ) -> dict[str, int]:
     """Fetch + analyze 30s previews (iTunes Search, optional Deezer fallback).
 
@@ -347,8 +386,11 @@ def fetch_previews(
     get_bytes = http_get_bytes or default_http_get_bytes
     doze = sleep or time.sleep
     checked_on = _today(today)
-    stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
-             "no_match": 0, "skipped": 0, "misses_recorded": 0}
+    stats = {
+        "checked": 0, "cached": 0, "cached_hit": 0, "miss_cached": 0,
+        "fetched": 0, "failed": 0, "no_match": 0, "skipped": 0,
+        "misses_recorded": 0, "deezer_deprecated": 0,
+    }
     ordered = prioritize_tracks(tracks)
     pending: list[Track] = []
     for track in ordered:
@@ -356,12 +398,15 @@ def fetch_previews(
         if not track.artist.strip() or not track.name.strip():
             stats["skipped"] += 1
             continue
-        if not refresh and (
-            store.has_source(track, "apple_preview")
-            or store.miss_active(track, "apple_preview", checked_on)
-        ):
-            stats["cached"] += 1
-            continue
+        if not refresh:
+            if store.has_source(track, "apple_preview"):
+                stats["cached"] += 1
+                stats["cached_hit"] += 1
+                continue
+            if store.miss_active(track, "apple_preview", checked_on):
+                stats["cached"] += 1
+                stats["miss_cached"] += 1
+                continue
         if limit is not None and len(pending) >= limit:
             stats["skipped"] += 1
             continue
@@ -379,8 +424,10 @@ def fetch_previews(
     attempted = 0
     failures_in_a_row = 0
     first = True
+    deezer_sunset = False
     for position, track in enumerate(pending):
         attempted += 1
+        label = f"{track.artist} - {track.name}"
         if not first:
             doze(_ITUNES_DELAY)
         first = False
@@ -412,6 +459,8 @@ def fetch_previews(
         if search_failed:
             stats["failed"] += 1
             failures_in_a_row += 1
+            if progress is not None:
+                progress(position + 1, to_try, label, "failed")
             if failures_in_a_row >= 3:
                 remaining = len(pending) - position - 1
                 stats["skipped"] += remaining
@@ -433,11 +482,21 @@ def fetch_previews(
                 "collection": match.get("collectionName"),
                 "genre": match.get("primaryGenreName"),
             }
-        elif deezer_fallback:
+        elif deezer_fallback and not deezer_sunset:
             try:
                 dz_url, dz_prov = deezer_preview_lookup(
                     track, http_get=get, sleep=doze
                 )
+            except DeezerApiDeprecated as exc:
+                deezer_sunset = True
+                stats["deezer_deprecated"] = 1
+                deezer_error = True
+                dz_url, dz_prov = None, {}
+                if log is not None:
+                    log(
+                        f"deezer preview fallback disabled for remainder of run "
+                        f"({exc}); continuing with iTunes previews"
+                    )
             except LookupFailed as exc:
                 deezer_error = True
                 dz_url, dz_prov = None, {}
@@ -460,6 +519,8 @@ def fetch_previews(
                     f"preview [{attempted}/{to_try}]: "
                     f"{track.artist} - {track.name} -> no strict match"
                 )
+            if progress is not None:
+                progress(position + 1, to_try, label, "no_match")
             continue
         feature = None
         try:
@@ -488,6 +549,8 @@ def fetch_previews(
                     f"preview [{attempted}/{to_try}]: "
                     f"{track.artist} - {track.name} -> preview failed"
                 )
+            if progress is not None:
+                progress(position + 1, to_try, label, "failed")
             continue
         if store.put_source(track, feature, force=refresh):
             stats["fetched"] += 1
@@ -503,6 +566,10 @@ def fetch_previews(
                     f"{track.artist} - {track.name} -> energy {energy_txt} "
                     f"({provider})"
                 )
+            if progress is not None:
+                progress(position + 1, to_try, label, "fetched")
         else:
             stats["skipped"] += 1
+            if progress is not None:
+                progress(position + 1, to_try, label, "skipped")
     return stats

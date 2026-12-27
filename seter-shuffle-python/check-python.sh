@@ -39,15 +39,16 @@ case "$PY" in
 esac
 
 # The macOS stub either fails here or prints no usable version. A real
-# interpreter prints a version and passes the 3.9+ check below.
-VERSION="$("$PY" --version 2>&1)" || {
-  echo "ERROR: '$PY' did not run as a real Python interpreter." >&2
-  echo "If this Mac only has the macOS python3 stub, install real Python first: xcode-select --install, or python.org / Homebrew, then re-run." >&2
-  exit 2
-}
-if ! "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
+# interpreter prints "Python X.Y.Z" and passes the 3.9+ check in one call.
+PY_RC=0
+VERSION="$("$PY" -c 'import sys; v = sys.version_info; print("Python %d.%d.%d" % (v[0], v[1], v[2])); sys.exit(0 if v >= (3, 9) else 10)' 2>&1)" || PY_RC=$?
+if [ "$PY_RC" -eq 10 ]; then
   echo "ERROR: $PY reports '$VERSION', but SeTeR Shuffle (Python) needs Python 3.9 or newer." >&2
   echo "Install a newer Python (python.org or Homebrew) or set SETER_PYTHON to a newer interpreter, then re-run." >&2
+  exit 2
+elif [ "$PY_RC" -ne 0 ] || [ -z "$VERSION" ]; then
+  echo "ERROR: '$PY' did not run as a real Python interpreter." >&2
+  echo "If this Mac only has the macOS python3 stub, install real Python first: xcode-select --install, or python.org / Homebrew, then re-run." >&2
   exit 2
 fi
 

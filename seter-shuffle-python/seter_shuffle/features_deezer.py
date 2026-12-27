@@ -23,11 +23,14 @@ from .features_store import (
     FeatureStore,
     HttpGet,
     SourceFeature,
+    _num,
     _num_in_range,
     _today,
+    artists_punctuated_match,
     default_http_get,
     normalize_name,
     prioritize_tracks,
+    strip_benign_edition_tags,
 )
 from .tracks import Track
 
@@ -41,15 +44,40 @@ _DEEZER_FEAT = re.compile(
 _DEEZER_JOIN = re.compile(
     r"^\s*(?:,|&|x\s|feat\.?\s|ft\.\s|featuring\s|with\s)"
 )
+_DEEZER_BRACKET_RE = re.compile(r"\[([^\[\]]+)\]")
+_DEEZER_TRAILING_DASH_RE = re.compile(r"\s+-\s+(.+)$")
+_DEEZER_DEPRECATED_CODES = frozenset({100, 200, 300, 403, 410})
+_DEEZER_DEPRECATED_MARKERS = (
+    "deprecat",
+    "sunset",
+    "discontinu",
+    "no longer",
+    "oauth",
+    "access token",
+    "permission",
+    "unauthenticated",
+    "app_id",
+)
 
 
 class LookupFailed(Exception):
     """Network, quota or server trouble: NOT a miss, never cached."""
 
 
+class DeezerApiDeprecated(LookupFailed):
+    """Permanent API sunset / auth block (HTTP 403/410 or permanent error)."""
+
+
 @lru_cache(maxsize=4096)
 def _deezer_norm_cached(value: str) -> str:
-    folded = unicodedata.normalize("NFKC", value).casefold()
+    folded = (
+        unicodedata.normalize("NFKC", value)
+        .replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .casefold()
+    )
     return " ".join(folded.split())
 
 
@@ -67,13 +95,23 @@ def _deezer_norm(value: object) -> str | None:
 
 @lru_cache(maxsize=4096)
 def _deezer_title_cached(value: str) -> str:
-    return " ".join(_DEEZER_FEAT.sub("", _deezer_norm_cached(value)).split())
+    norm = _DEEZER_FEAT.sub("", _deezer_norm_cached(value))
+    norm = _DEEZER_BRACKET_RE.sub(r"(\1)", norm)
+    norm = _DEEZER_TRAILING_DASH_RE.sub(r" (\1)", norm)
+    return " ".join(norm.split())
 
 
 def _deezer_title(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     return _deezer_title_cached(value)
+
+
+def _deezer_title_benign(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = strip_benign_edition_tags(value)
+    return _deezer_title_cached(stripped)
 
 
 def _deezer_artist_matches(mine: str, theirs: object) -> bool:
@@ -134,6 +172,10 @@ def _deezer_get(
             )
         except Exception as exc:
             raise LookupFailed(str(exc)) from exc
+        if status in (403, 410):
+            raise DeezerApiDeprecated(
+                f"Deezer API deprecated/blocked (HTTP {status})"
+            )
         if status != 200 or not isinstance(body, str):
             raise LookupFailed(f"HTTP {status}")
         try:
@@ -145,13 +187,34 @@ def _deezer_get(
         error = data.get("error")
         if not error:
             return data
-        code = error.get("code") if isinstance(error, dict) else None
-        if isinstance(code, str) and code.strip().isdigit():
-            code = int(code.strip())
-        if code == 800:  # no such data
-            return {}
-        if code not in (4, 700):  # 4 quota, 700 busy (sent with HTTP 200)
-            raise LookupFailed(f"Deezer error {code}")
+        if isinstance(error, dict):
+            code = error.get("code")
+            if isinstance(code, bool):
+                code = None
+            elif isinstance(code, str) and code.strip().isdigit():
+                code = int(code.strip())
+            if code == 800:  # no such data
+                return {}
+            if code in _DEEZER_DEPRECATED_CODES:
+                raise DeezerApiDeprecated(
+                    f"Deezer API deprecated/blocked (error {code})"
+                )
+            err_text = (
+                f"{error.get('type') or ''} {error.get('message') or ''}"
+            ).lower()
+            if any(marker in err_text for marker in _DEEZER_DEPRECATED_MARKERS):
+                raise DeezerApiDeprecated(
+                    f"Deezer API deprecated/blocked ({error.get('message') or error.get('type') or code})"
+                )
+            if code not in (4, 700):  # 4 quota, 700 busy (sent with HTTP 200)
+                raise LookupFailed(f"Deezer error {code}")
+        else:
+            err_text = str(error).lower()
+            if any(marker in err_text for marker in _DEEZER_DEPRECATED_MARKERS):
+                raise DeezerApiDeprecated(
+                    f"Deezer API deprecated/blocked ({error})"
+                )
+            raise LookupFailed("Deezer error")
         doze(5.0 * (attempt + 1))
     raise LookupFailed("Deezer quota or busy")
 
@@ -161,14 +224,18 @@ def _deezer_candidates(
 ) -> list[dict]:
     """All strict matches in one search result list.
 
-    Strict means: normalized title equal after stripping a
-    feat-parenthetical (version markers must match), artist exact
-    or prefix-plus-joiner, and duration within 3s when both lengths
-    are known. Non-string fields skip the item; they never crash.
-    A candidate whose duration cannot be checked is kept but
-    flagged duration_verified=False.
+    Primary pass: normalized title equal after stripping a
+    feat-parenthetical (with `[...]` and trailing ` - ...` aligned
+    with `(...)`), artist exact or prefix-plus-joiner, and duration
+    within 3s when both lengths are known.
+
+    Fallback pass (only when primary finds nothing AND both
+    durations are known within 3.0s): strips strictly benign
+    edition/content tags and allows secondary punctuated artist
+    matching. Non-string fields skip the item; they never crash.
     """
     wanted_title = _deezer_title(track.name)
+    track_dur = _num(track.duration_seconds)
     candidates: list[dict] = []
     seen_ids: set[int] = set()
     for item in results:
@@ -186,9 +253,10 @@ def _deezer_candidates(
             continue
         duration = _num_in_range(item.get("duration"), 0.1, 36000)
         if (
-            track.duration_seconds
+            track_dur
+            and track_dur > 0
             and duration is not None
-            and abs(duration - track.duration_seconds) > 3.0
+            and abs(duration - track_dur) > 3.0
         ):
             continue
         album_obj = item.get("album")
@@ -200,7 +268,47 @@ def _deezer_candidates(
             "artist": artist,
             "album": album if isinstance(album, str) and album.strip() else None,
             "duration": duration,
-            "duration_verified": bool(track.duration_seconds and duration),
+            "duration_verified": bool(track_dur and track_dur > 0 and duration),
+            "matched_via_fallback": False,
+        })
+    if candidates or not track_dur or track_dur <= 0:
+        return candidates
+
+    wanted_benign = _deezer_title_benign(track.name)
+    if not wanted_benign:
+        return []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        deezer_id = _deezer_id(item.get("id"))
+        if deezer_id is None or deezer_id in seen_ids:
+            continue
+        title = item.get("title")
+        if not isinstance(title, str) or _deezer_title_benign(title) != wanted_benign:
+            continue
+        artist_obj = item.get("artist")
+        artist = artist_obj.get("name") if isinstance(artist_obj, dict) else None
+        if not isinstance(artist, str):
+            continue
+        if not (
+            _deezer_artist_matches(track.artist, artist)
+            or artists_punctuated_match(track.artist, artist)
+        ):
+            continue
+        duration = _num_in_range(item.get("duration"), 0.1, 36000)
+        if duration is None or abs(duration - track_dur) > 3.0:
+            continue
+        album_obj = item.get("album")
+        album = album_obj.get("title") if isinstance(album_obj, dict) else None
+        seen_ids.add(deezer_id)
+        candidates.append({
+            "deezer_id": deezer_id,
+            "title": title,
+            "artist": artist,
+            "album": album if isinstance(album, str) and album.strip() else None,
+            "duration": duration,
+            "duration_verified": True,
+            "matched_via_fallback": True,
         })
     return candidates
 
@@ -281,19 +389,26 @@ def deezer_lookup(
         # different recording; non-string fields are a miss for
         # this candidate, never a crash.
         full_title = full.get("title")
-        if full_title is not None and (
-            _deezer_title(full_title) != _deezer_title(track.name)
-        ):
-            continue
+        via_fallback = bool(candidate.get("matched_via_fallback"))
+        if full_title is not None:
+            if via_fallback:
+                if _deezer_title_benign(full_title) != _deezer_title_benign(track.name):
+                    continue
+            elif _deezer_title(full_title) != _deezer_title(track.name):
+                continue
         full_artist_obj = full.get("artist")
         full_artist = (
             full_artist_obj.get("name")
             if isinstance(full_artist_obj, dict) else None
         )
-        if full_artist is not None and not _deezer_artist_matches(
-            track.artist, full_artist
-        ):
-            continue
+        if full_artist is not None:
+            artist_ok = _deezer_artist_matches(track.artist, full_artist) or (
+                via_fallback
+                and isinstance(full_artist, str)
+                and artists_punctuated_match(track.artist, full_artist)
+            )
+            if not artist_ok:
+                continue
         album_obj = full.get("album")
         album = album_obj.get("title") if isinstance(album_obj, dict) else None
         isrc = full.get("isrc")
@@ -414,17 +529,26 @@ def deezer_preview_lookup(
     if not isinstance(preview, str) or not preview.startswith("https://"):
         return None, {}
     full_title = full.get("title")
-    if full_title is not None and _deezer_title(full_title) != _deezer_title(track.name):
-        return None, {}
+    via_fallback = bool(chosen.get("matched_via_fallback"))
+    if full_title is not None:
+        if via_fallback:
+            if _deezer_title_benign(full_title) != _deezer_title_benign(track.name):
+                return None, {}
+        elif _deezer_title(full_title) != _deezer_title(track.name):
+            return None, {}
     full_artist_obj = full.get("artist")
     full_artist = (
         full_artist_obj.get("name")
         if isinstance(full_artist_obj, dict) else None
     )
-    if full_artist is not None and not _deezer_artist_matches(
-        track.artist, full_artist
-    ):
-        return None, {}
+    if full_artist is not None:
+        artist_ok = _deezer_artist_matches(track.artist, full_artist) or (
+            via_fallback
+            and isinstance(full_artist, str)
+            and artists_punctuated_match(track.artist, full_artist)
+        )
+        if not artist_ok:
+            return None, {}
     return preview, {
         "preview_provider": "deezer",
         "deezer_id": chosen["deezer_id"],
@@ -443,6 +567,7 @@ def fetch_deezer(
     refresh: bool = False,
     today: str | None = None,
     log: Callable[[str], None] | None = None,
+    progress: Callable[[int, int, str, str], None] | None = None,
 ) -> dict[str, int]:
     """Fetch Deezer bpm/gain panel data, explicit command only.
 
@@ -453,15 +578,19 @@ def fetch_deezer(
     query is built unless refresh. A real miss (no strict match,
     ambiguous candidates, or bpm+gain both null) is recorded with a
     retry date; a LookupFailed is never recorded and three failures
-    in a row stop the run. Nothing here votes on energy: see the
-    module docstring.
+    in a row stop the run. A DeezerApiDeprecated response (HTTP
+    403/410 or permanent deprecation/auth code) stops immediately
+    without recording misses or touching cached entries. Nothing
+    here votes on energy: see the module docstring.
     """
     get = http_get or default_http_get
     doze = sleep or time.sleep
     checked_on = _today(today)
-    stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0,
-             "no_match": 0, "skipped": 0, "ambiguous": 0,
-             "misses_recorded": 0}
+    stats = {
+        "checked": 0, "cached": 0, "cached_hit": 0, "miss_cached": 0,
+        "fetched": 0, "failed": 0, "no_match": 0, "skipped": 0,
+        "ambiguous": 0, "misses_recorded": 0, "deprecated": 0,
+    }
     ordered = prioritize_tracks(tracks)
     pending: list[Track] = []
     for track in ordered:
@@ -469,12 +598,15 @@ def fetch_deezer(
         if not track.artist.strip() or not track.name.strip():
             stats["skipped"] += 1
             continue
-        if not refresh and (
-            store.has_source(track, "deezer")
-            or store.miss_active(track, "deezer", checked_on)
-        ):
-            stats["cached"] += 1
-            continue
+        if not refresh:
+            if store.has_source(track, "deezer"):
+                stats["cached"] += 1
+                stats["cached_hit"] += 1
+                continue
+            if store.miss_active(track, "deezer", checked_on):
+                stats["cached"] += 1
+                stats["miss_cached"] += 1
+                continue
         if limit is not None and len(pending) >= limit:
             stats["skipped"] += 1
             continue
@@ -489,10 +621,23 @@ def fetch_deezer(
     failures_in_a_row = 0
     for position, track in enumerate(pending):
         attempted += 1
+        label = f"{track.artist} - {track.name}"
         try:
             feature, reason = deezer_lookup(
                 track, http_get=get, sleep=doze, today=checked_on
             )
+        except DeezerApiDeprecated as exc:
+            stats["deprecated"] = 1
+            stats["failed"] += 1
+            stats["skipped"] += len(pending) - position - 1
+            if log is not None:
+                log(
+                    f"deezer API unavailable/deprecated ({exc}); "
+                    "stopping Deezer lookups (cached entries preserved)"
+                )
+            if progress is not None:
+                progress(position + 1, to_try, label, "deprecated")
+            break
         except LookupFailed as exc:
             stats["failed"] += 1
             failures_in_a_row += 1
@@ -501,6 +646,8 @@ def fetch_deezer(
                     f"deezer lookup failed for {track.artist} - "
                     f"{track.name}: {exc}"
                 )
+            if progress is not None:
+                progress(position + 1, to_try, label, "failed")
             if failures_in_a_row >= 3:
                 stats["skipped"] += len(pending) - position - 1
                 if log is not None:
@@ -525,6 +672,8 @@ def fetch_deezer(
                 )
             store.put_miss(track, "deezer", checked_on, reason=reason)
             stats["misses_recorded"] += 1
+            if progress is not None:
+                progress(position + 1, to_try, label, reason)
             continue
         if store.put_source(track, feature, force=refresh):
             stats["fetched"] += 1
@@ -537,6 +686,10 @@ def fetch_deezer(
                     f"deezer [{attempted}/{to_try}]: {track.artist} - "
                     f"{track.name} -> bpm {bpm_txt}, gain {gain_txt} dB"
                 )
+            if progress is not None:
+                progress(position + 1, to_try, label, "fetched")
         else:
             stats["skipped"] += 1
+            if progress is not None:
+                progress(position + 1, to_try, label, "skipped")
     return stats

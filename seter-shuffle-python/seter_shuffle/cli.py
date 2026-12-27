@@ -93,12 +93,13 @@ an empty order as "do not touch the playlist").
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import random
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .ai_tags import (
     FlowTagger,
@@ -109,18 +110,34 @@ from .ai_tags import (
     selftest,
 )
 from .audit import audit_library, format_audit
+from .explain import (
+    explain_flow_pick,
+    explain_rediscover_pick,
+    flow_arc_visualizer,
+    load_flow_context_readonly,
+)
+from .features_store import (
+    fuse_sources,
+    load_feature_entries_readonly,
+    load_spotify_cache_indexed,
+    sources_from_entry,
+)
 from .flow import (
     FLOW_SHAPES,
-    flow_energy,
-    genre_group,
     flow_arc_chart,
     flow_arc_summary,
+    flow_energy,
     flow_runtime_summary,
+    flow_target_energy,
     flow_transition_report,
     flow_variety_summary,
+    genre_group,
     prepare_flow,
 )
+from .hygiene import format_hygiene_report, hygiene_report
 from .manifest import write_library_manifest
+from .presets import apply_preset_to_settings
+from .progress import InlineProgressBar, format_skip_breakdown
 from .rediscover import (
     load_rediscover_history,
     pick_rediscover,
@@ -130,28 +147,98 @@ from .rediscover import (
 )
 from .runtime import runtime_summary
 from .settings import Settings
+from .shuffle import shuffle_summary, shuffle_tracks
+from .smart_playlists import (
+    DEFAULT_MAX_CANDIDATES,
+    DEFAULT_SIZE as SMART_DEFAULT_SIZE,
+    VIBE_THEMES,
+    build_smart_playlist_prompt,
+    format_smart_playlist_preview,
+    generate_with_gemini,
+    parse_llm_selection,
+    select_candidates,
+    validate_smart_picks,
+)
+from .snapshots import (
+    diff_snapshots,
+    format_snapshot_diff,
+    format_snapshot_history,
+    interactive_browse,
+    load_snapshot_catalog,
+    read_snapshot_ids,
+    scan_snapshots,
+)
 from .song_data import (
     data_quality_report,
     disagreement_inspector_report,
     format_data_quality,
     format_disagreements,
 )
-from .features_store import (
-    fuse_sources,
-    load_feature_entries_readonly,
-    sources_from_entry,
-)
 from .song_features import (
     FeatureStore,
     fetch_deezer,
     fetch_previews,
     fetch_reccobeats,
-    load_spotify_cache,
 )
-from .shuffle import shuffle_summary, shuffle_tracks
 from .song_overviews import OverviewStore, fetch_missing_overviews
 from .tracks import Track, dump_now, load_library, split_duplicates
 from .validate import validate_backup_file, validate_order_file
+
+
+class _RunCache:
+    """Per-CLI-invocation cache so library and feature stores load once."""
+
+    def __init__(self) -> None:
+        self.libraries: dict[tuple[str, bool], list[Track]] = {}
+        self.feature_stores: dict[Path, FeatureStore] = {}
+        self.overview_stores: dict[Path, OverviewStore] = {}
+        self.spotify_caches: dict[
+            Path,
+            tuple[
+                dict[tuple[str, str], str],
+                dict[str, list[tuple[frozenset[str], str]]],
+            ],
+        ] = {}
+
+    def get_library(
+        self, path: str | Path, allow_duplicates: bool = False
+    ) -> list[Track]:
+        key = (str(Path(path)), bool(allow_duplicates))
+        cached = self.libraries.get(key)
+        if cached is None:
+            cached = load_library(path, allow_duplicates=allow_duplicates)
+            self.libraries[key] = cached
+        return cached
+
+    def get_feature_store(self, path: Path) -> FeatureStore:
+        cached = self.feature_stores.get(path)
+        if cached is None:
+            cached = FeatureStore(path)
+            self.feature_stores[path] = cached
+        return cached
+
+    def get_overview_store(self, path: Path) -> OverviewStore:
+        cached = self.overview_stores.get(path)
+        if cached is None:
+            cached = OverviewStore(path)
+            self.overview_stores[path] = cached
+        return cached
+
+    def get_spotify_cache(
+        self, path: Path
+    ) -> tuple[
+        dict[tuple[str, str], str],
+        dict[str, list[tuple[frozenset[str], str]]],
+    ]:
+        cached = self.spotify_caches.get(path)
+        if cached is None:
+            cached = load_spotify_cache_indexed(path)
+            self.spotify_caches[path] = cached
+        return cached
+
+
+def _fm_bin() -> str:
+    return os.environ.get("SETER_FM_BIN") or "fm"
 
 
 def _rng(seed: int | None) -> random.Random:
@@ -175,6 +262,7 @@ def _preview_lines(
     energies: list[int] | None,
     show: int,
     annotations: list[str] | None = None,
+    why_lines: list[str] | None = None,
 ) -> list[str]:
     # A negative show used to slice from the end and then claim
     # more songs remained than exist; clamp it to showing none.
@@ -198,6 +286,8 @@ def _preview_lines(
             else "(untitled)"
         )
         lines.append(f"{i + 1}. {artist} - {name}{note}")
+        if why_lines is not None and i < len(why_lines) and why_lines[i]:
+            lines.append(f"   {why_lines[i]}")
     if len(tracks) > show:
         lines.append(f"... and {len(tracks) - show} more")
     return lines
@@ -467,6 +557,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_settings(p)
     p.add_argument("--history", default=None, help="cooldown history TSV")
     p.add_argument("--playlist", default="SeTeR Rediscover")
+    p.add_argument("--why", action="store_true",
+                   help="explain weight and cooldown factors for each pick")
 
     p = sub.add_parser(
         "ai-selftest",
@@ -510,11 +602,43 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--refresh", action="store_true",
                    help="re-fetch songs that already have cached features")
 
+    p = sub.add_parser(
+        "fetch-data",
+        help="unified fetch for measured features and song overviews "
+        "(key-free; read-only for Music)",
+    )
+    _add_common(p)
+    p.add_argument("--ai-dir", default=None,
+                   help="folder for caches (default: ~/Documents/SeTeRShuffle, or SETER_AI_DIR)")
+    p.add_argument("--limit", type=int, default=None,
+                   help="fetch at most N songs per source this run")
+    p.add_argument(
+        "--source",
+        choices=[
+            "recommended",
+            "all",
+            "features",
+            "reccobeats",
+            "preview",
+            "deezer",
+            "overviews",
+        ],
+        default="recommended",
+        help="recommended = ReccoBeats + Apple previews + overviews; "
+        "all adds Deezer panel; features = ReccoBeats + previews",
+    )
+    p.add_argument("--spotify-cache", default=None,
+                   help="spotify-mirror track-cache.json for ReccoBeats")
+    p.add_argument("--refresh", action="store_true",
+                   help="re-fetch songs that already have cached features")
+
     p = sub.add_parser("flow", help="Flow ordering (IDs only)")
     _add_common(p)
     _add_settings(p)
     p.add_argument("--size", type=int, default=None, help="cap the output")
     p.add_argument("--playlist", default="SeTeR Flow")
+    p.add_argument("--preset", default=None,
+                   help="apply a Flow preset in memory (does not modify disk options)")
 
     p = sub.add_parser(
         "flowPreview", aliases=["flow-preview"],
@@ -524,6 +648,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_settings(p)
     p.add_argument("--size", type=int, default=None, help="cap the output")
     p.add_argument("--playlist", default="SeTeR Flow")
+    p.add_argument("--preset", default=None,
+                   help="apply a Flow preset in memory (does not modify disk options)")
+    p.add_argument("--why", action="store_true",
+                   help="show per-song energy/mood explanation and annotated arc visualizer")
 
     p = sub.add_parser(
         "dedupe",
@@ -578,6 +706,80 @@ def build_parser() -> argparse.ArgumentParser:
                    help="inspect every song whose voting sources disagree "
                    "by >25 energy points, side-by-side across ReccoBeats, "
                    "preview, local file, and Deezer (read-only)")
+    p.add_argument("--quiet", action="store_true")
+
+    p = sub.add_parser(
+        "hygiene",
+        help="read-only duplicate and metadata hygiene advisor",
+    )
+    p.add_argument("--library", required=True, help="library JSON dump")
+    p.add_argument("--out", default=None, help="write report JSON here")
+    p.add_argument("--examples", type=int, default=10,
+                   help="max examples per section (default 10)")
+    p.add_argument("--color", action="store_true", help="enable ANSI colors")
+    p.add_argument("--quiet", action="store_true")
+
+    snap_common = argparse.ArgumentParser(add_help=False)
+    snap_common.add_argument("--state-dir", default=argparse.SUPPRESS)
+    snap_common.add_argument("--backup-dir", default=argparse.SUPPRESS)
+    snap_common.add_argument("--library", default=argparse.SUPPRESS)
+    snap_common.add_argument("--color", action="store_true", default=argparse.SUPPRESS)
+
+    p = sub.add_parser(
+        "snapshots",
+        help="read-only snapshot history browser",
+    )
+    p.add_argument("--state-dir", default=None)
+    p.add_argument("--backup-dir", default=None)
+    p.add_argument("--library", default=None)
+    p.add_argument("--playlist", default=None)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--color", action="store_true")
+    snap_sub = p.add_subparsers(dest="snap_cmd")
+    p_slist = snap_sub.add_parser("list", parents=[snap_common], help="list snapshots")
+    p_slist.add_argument("--playlist", default=argparse.SUPPRESS)
+    p_slist.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    p_sdiff = snap_sub.add_parser("diff", parents=[snap_common], help="diff two snapshots")
+    p_sdiff.add_argument("older", help="older snapshot file path")
+    p_sdiff.add_argument("newer", help="newer snapshot file path")
+    p_sdiff.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    snap_sub.add_parser("browse", parents=[snap_common], help="interactive snapshot browser")
+
+    p = sub.add_parser(
+        "smart-playlist",
+        help="Cloud-LLM Smart Vibe Playlists (preview/export/import; never edits Music)",
+    )
+    sp_sub = p.add_subparsers(dest="sp_cmd", required=True)
+    sp_sub.add_parser("themes", help="list built-in vibe themes")
+    p_sp_gen = sp_sub.add_parser("generate", help="generate playlist via Gemini API key")
+    p_sp_gen.add_argument("--library", required=True)
+    p_sp_gen.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
+    p_sp_gen.add_argument("--vibe", default=None)
+    p_sp_gen.add_argument("--size", type=int, default=SMART_DEFAULT_SIZE)
+    p_sp_gen.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES)
+    p_sp_gen.add_argument("--ai-dir", default=None)
+    p_sp_gen.add_argument("--api-key", dest="gemini_token", default=None)
+    p_sp_gen.add_argument("--model", default=None)
+    p_sp_gen.add_argument("--playlist", default=None)
+    p_sp_gen.add_argument("--out", default=None)
+    p_sp_gen.add_argument("--order-txt", default=None)
+
+    p_sp_exp = sp_sub.add_parser("export-prompt", help="write zero-key prompt + table")
+    p_sp_exp.add_argument("--library", required=True)
+    p_sp_exp.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
+    p_sp_exp.add_argument("--vibe", default=None)
+    p_sp_exp.add_argument("--size", type=int, default=SMART_DEFAULT_SIZE)
+    p_sp_exp.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES)
+    p_sp_exp.add_argument("--ai-dir", default=None)
+    p_sp_exp.add_argument("--out", default=None)
+
+    p_sp_imp = sp_sub.add_parser("import", help="import & validate LLM JSON reply")
+    p_sp_imp.add_argument("--library", required=True)
+    p_sp_imp.add_argument("--input", required=True)
+    p_sp_imp.add_argument("--size", type=int, default=SMART_DEFAULT_SIZE)
+    p_sp_imp.add_argument("--playlist", default=None)
+    p_sp_imp.add_argument("--out", default=None)
+    p_sp_imp.add_argument("--order-txt", default=None)
 
     p = sub.add_parser(
         "validate-order",
@@ -625,17 +827,45 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    cache = _RunCache()
     try:
-        return _run(args)
+        return _run(args, cache)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
 
-def _cmd_fetch_features(args: argparse.Namespace) -> int:
-    tracks = load_library(args.library)
-    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-    store = FeatureStore(ai_dir / "song-features.json")
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return name in sig.parameters
+
+
+def _deezer_sunset_hint() -> str:
+    return (
+        "Hint: Deezer's unauthenticated API returned a deprecated/blocked response; "
+        "existing cached Deezer BPM/gain entries remain intact. "
+        "Use ReccoBeats, Apple previews, or local files instead."
+    )
+
+
+def _run_feature_fetches(
+    tracks: list[Track],
+    ai_dir: Path,
+    cache: _RunCache,
+    *,
+    sources: Sequence[str],
+    limit: int | None,
+    spotify_cache: str | None,
+    refresh: bool,
+    quiet: bool,
+) -> tuple[int, int]:
+    store = cache.get_feature_store(ai_dir / "song-features.json")
     fetched_total = 0
     misses_recorded = 0
     dirty = False
@@ -651,12 +881,13 @@ def _cmd_fetch_features(args: argparse.Namespace) -> int:
             store.save()
             saved_updates += unsaved
             unsaved = 0
-            print(
-                f"checkpoint: saved {saved_updates} updates to "
-                f"{ai_dir / 'song-features.json'}",
-                file=sys.stderr,
-                flush=True,
-            )
+            if not quiet:
+                print(
+                    f"checkpoint: saved {saved_updates} updates to "
+                    f"{ai_dir / 'song-features.json'}",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     orig_put_source = store.put_source
     orig_put_miss = store.put_miss
@@ -674,100 +905,224 @@ def _cmd_fetch_features(args: argparse.Namespace) -> int:
 
     store.put_source = _put_source  # type: ignore[method-assign]
     store.put_miss = _put_miss  # type: ignore[method-assign]
+    log_fn = (lambda message: None) if quiet else (
+        lambda message: print(message, file=sys.stderr, flush=True)
+    )
+    deezer_sunset_seen = False
 
     try:
-        if args.source in ("both", "reccobeats"):
+        if "reccobeats" in sources:
             cache_path = (
-                Path(args.spotify_cache) if args.spotify_cache
+                Path(spotify_cache) if spotify_cache
                 else ai_dir / "spotify-track-cache.json"
             )
-            spotify_map = load_spotify_cache(cache_path)
+            spotify_map, title_index = cache.get_spotify_cache(cache_path)
             if spotify_map:
+                bar = None if quiet else InlineProgressBar("ReccoBeats", 0, stream=sys.stderr)
+                rb_kw: dict[str, Any] = {
+                    "limit": limit,
+                    "refresh": refresh,
+                    "log": log_fn,
+                }
+                if _supports_kwarg(fetch_reccobeats, "_title_index"):
+                    rb_kw["_title_index"] = title_index
+                if _supports_kwarg(fetch_reccobeats, "progress"):
+                    rb_kw["progress"] = bar
                 stats = fetch_reccobeats(
-                    tracks, store, spotify_map,
-                    limit=args.limit, refresh=args.refresh,
-                    log=lambda message: print(
-                        message, file=sys.stderr, flush=True),
+                    tracks, store, spotify_map, **rb_kw
                 )
+                if bar is not None and bar.total > 0:
+                    bar.finish()
                 fetched_total += stats["fetched"]
-                print(
-                    f"ReccoBeats features: {stats['fetched']} fetched, "
-                    f"{stats['cached']} already cached, {stats['failed']} "
-                    f"not in ReccoBeats, {stats['no_match']} no Spotify "
-                    f"match, {stats['skipped']} skipped "
-                    f"({stats['checked']} checked)."
-                )
-            else:
+                if not quiet:
+                    print(
+                        f"ReccoBeats features: {stats['fetched']} fetched, "
+                        f"{stats['cached']} already cached, {stats['failed']} "
+                        f"not in ReccoBeats, {stats['no_match']} no Spotify "
+                        f"match, {stats['skipped']} skipped "
+                        f"({stats['checked']} checked)."
+                    )
+                    breakdown = format_skip_breakdown(stats)
+                    if breakdown:
+                        print(f"  Breakdown: {breakdown}")
+            elif not quiet:
                 print(
                     "ReccoBeats features: skipped, no Spotify match cache "
                     f"at {cache_path} (pass --spotify-cache)."
                 )
-        if args.source == "deezer":
-            stats = fetch_deezer(
-                tracks, store, limit=args.limit, refresh=args.refresh,
-                log=lambda message: print(
-                    message, file=sys.stderr, flush=True),
-            )
+        if "deezer" in sources:
+            bar = None if quiet else InlineProgressBar("Deezer", 0, stream=sys.stderr)
+            dz_kw: dict[str, Any] = {
+                "limit": limit,
+                "refresh": refresh,
+                "log": log_fn,
+            }
+            if _supports_kwarg(fetch_deezer, "progress"):
+                dz_kw["progress"] = bar
+            stats = fetch_deezer(tracks, store, **dz_kw)
+            if bar is not None and bar.total > 0:
+                bar.finish()
             fetched_total += stats["fetched"]
             misses_recorded += stats["misses_recorded"]
-            print(
-                f"Deezer panel features: {stats['fetched']} fetched, "
-                f"{stats['cached']} already cached or fresh miss, "
-                f"{stats['no_match']} no strict match "
-                f"({stats['ambiguous']} ambiguous, refused), "
-                f"{stats['failed']} failed, {stats['skipped']} skipped "
-                f"({stats['checked']} checked). Panel only: no energy "
-                "vote."
-            )
-        if args.source in ("both", "preview"):
-            stats = fetch_previews(
-                tracks, store, limit=args.limit, refresh=args.refresh,
-                log=lambda message: print(
-                    message, file=sys.stderr, flush=True),
-                deezer_fallback=True,
-            )
+            if stats.get("deprecated"):
+                deezer_sunset_seen = True
+            if not quiet:
+                print(
+                    f"Deezer panel features: {stats['fetched']} fetched, "
+                    f"{stats['cached']} already cached or fresh miss, "
+                    f"{stats['no_match']} no strict match "
+                    f"({stats['ambiguous']} ambiguous, refused), "
+                    f"{stats['failed']} failed, {stats['skipped']} skipped "
+                    f"({stats['checked']} checked). Panel only: no energy "
+                    "vote."
+                )
+                breakdown = format_skip_breakdown(stats)
+                if breakdown:
+                    print(f"  Breakdown: {breakdown}")
+        if "preview" in sources:
+            bar = None if quiet else InlineProgressBar("Apple previews", 0, stream=sys.stderr)
+            pv_kw: dict[str, Any] = {
+                "limit": limit,
+                "refresh": refresh,
+                "log": log_fn,
+                "deezer_fallback": True,
+            }
+            if _supports_kwarg(fetch_previews, "progress"):
+                pv_kw["progress"] = bar
+            stats = fetch_previews(tracks, store, **pv_kw)
+            if bar is not None and bar.total > 0:
+                bar.finish()
             fetched_total += stats["fetched"]
             misses_recorded += stats.get("misses_recorded", 0)
-            print(
-                f"Apple preview features: {stats['fetched']} fetched, "
-                f"{stats['cached']} already cached, {stats['failed']} "
-                f"failed to analyze, {stats['no_match']} no strict "
-                f"iTunes match, {stats['skipped']} skipped "
-                f"({stats['checked']} checked)."
-            )
+            if stats.get("deezer_deprecated"):
+                deezer_sunset_seen = True
+            if not quiet:
+                print(
+                    f"Apple preview features: {stats['fetched']} fetched, "
+                    f"{stats['cached']} already cached, {stats['failed']} "
+                    f"failed to analyze, {stats['no_match']} no strict "
+                    f"iTunes match, {stats['skipped']} skipped "
+                    f"({stats['checked']} checked)."
+                )
+                breakdown = format_skip_breakdown(stats)
+                if breakdown:
+                    print(f"  Breakdown: {breakdown}")
     finally:
         store.put_source = orig_put_source  # type: ignore[method-assign]
         store.put_miss = orig_put_miss  # type: ignore[method-assign]
         if dirty and unsaved:
             store.save()
-    if dirty or fetched_total or misses_recorded:
-        print(
-            f"Measured features saved to "
-            f"{ai_dir / 'song-features.json'}."
-        )
-    else:
-        print("Nothing fetched; feature cache unchanged.")
-    return 0
+
+    if deezer_sunset_seen and not quiet:
+        print(_deezer_sunset_hint())
+    if not quiet:
+        if dirty or fetched_total or misses_recorded:
+            print(
+                f"Measured features saved to "
+                f"{ai_dir / 'song-features.json'}."
+            )
+        else:
+            print("Nothing fetched; feature cache unchanged.")
+    return fetched_total, misses_recorded
 
 
-def _cmd_fetch_overviews(args: argparse.Namespace) -> int:
-    tracks = load_library(args.library)
+def _cmd_fetch_features(args: argparse.Namespace, cache: _RunCache) -> int:
+    tracks = cache.get_library(args.library)
     ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-    store = OverviewStore(ai_dir / "song-overviews")
-    stats = fetch_missing_overviews(tracks, store, limit=args.limit)
-    print(
-        f"Song overviews: {stats['fetched']} fetched, "
-        f"{stats['cached']} already cached, {stats['failed']} failed "
-        f"(no article or offline), {stats['skipped']} skipped "
-        f"({stats['checked']} checked)."
+    if args.source == "both":
+        sources: tuple[str, ...] = ("reccobeats", "preview")
+    else:
+        sources = (args.source,)
+    _run_feature_fetches(
+        tracks,
+        ai_dir,
+        cache,
+        sources=sources,
+        limit=args.limit,
+        spotify_cache=args.spotify_cache,
+        refresh=args.refresh,
+        quiet=args.quiet,
     )
     return 0
 
 
-def _cmd_dedupe_positions(args: argparse.Namespace) -> int:
+def _run_overview_fetch(
+    tracks: list[Track],
+    ai_dir: Path,
+    cache: _RunCache,
+    *,
+    limit: int | None,
+    quiet: bool,
+) -> dict[str, int]:
+    store = cache.get_overview_store(ai_dir / "song-overviews")
+    bar = None if quiet else InlineProgressBar("Song overviews", 0, stream=sys.stderr)
+    log_fn = (lambda message: None) if quiet else (
+        lambda message: print(message, file=sys.stderr, flush=True)
+    )
+    ov_kw: dict[str, Any] = {"limit": limit, "log": log_fn}
+    if _supports_kwarg(fetch_missing_overviews, "progress"):
+        ov_kw["progress"] = bar
+    stats = fetch_missing_overviews(tracks, store, **ov_kw)
+    if bar is not None and bar.total > 0:
+        bar.finish()
+    if not quiet:
+        print(
+            f"Song overviews: {stats['fetched']} fetched, "
+            f"{stats['cached']} already cached, {stats['failed']} failed "
+            f"(no article or offline), {stats['skipped']} skipped "
+            f"({stats['checked']} checked)."
+        )
+        breakdown = format_skip_breakdown(stats)
+        if breakdown:
+            print(f"  Breakdown: {breakdown}")
+    return stats
+
+
+def _cmd_fetch_overviews(args: argparse.Namespace, cache: _RunCache) -> int:
+    tracks = cache.get_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    _run_overview_fetch(
+        tracks, ai_dir, cache, limit=args.limit, quiet=args.quiet
+    )
+    return 0
+
+
+def _cmd_fetch_data(args: argparse.Namespace, cache: _RunCache) -> int:
+    tracks = cache.get_library(args.library)
+    ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
+    source_map: dict[str, tuple[str, ...]] = {
+        "recommended": ("reccobeats", "preview", "overviews"),
+        "all": ("reccobeats", "preview", "deezer", "overviews"),
+        "features": ("reccobeats", "preview"),
+        "reccobeats": ("reccobeats",),
+        "preview": ("preview",),
+        "deezer": ("deezer",),
+        "overviews": ("overviews",),
+    }
+    selected = source_map[args.source]
+    feat_sources = [s for s in selected if s != "overviews"]
+    if feat_sources:
+        _run_feature_fetches(
+            tracks,
+            ai_dir,
+            cache,
+            sources=feat_sources,
+            limit=args.limit,
+            spotify_cache=args.spotify_cache,
+            refresh=args.refresh,
+            quiet=args.quiet,
+        )
+    if "overviews" in selected:
+        _run_overview_fetch(
+            tracks, ai_dir, cache, limit=args.limit, quiet=args.quiet
+        )
+    return 0
+
+
+def _cmd_dedupe_positions(args: argparse.Namespace, cache: _RunCache) -> int:
     # A playlist dump repeats IDs by definition: that is
     # exactly what dedupe is removing.
-    tracks = load_library(args.library, allow_duplicates=True)
+    tracks = cache.get_library(args.library, allow_duplicates=True)
     _kept, removed = split_duplicates(tracks, args.match)
     # Removed entries are elements of the input list, so
     # their dump positions are found by object identity,
@@ -786,8 +1141,8 @@ def _cmd_dedupe_positions(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_audit(args: argparse.Namespace) -> int:
-    tracks = load_library(args.library)
+def _cmd_audit(args: argparse.Namespace, cache: _RunCache) -> int:
+    tracks = cache.get_library(args.library)
     # The dump-frame clock (see tracks.dump_now), so the Flow
     # energy range in the report is the range Flow itself builds
     # from this dump (see audit_library): a clock-free audit
@@ -804,8 +1159,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_data_quality(args: argparse.Namespace) -> int:
-    tracks = load_library(args.library)
+def _cmd_data_quality(args: argparse.Namespace, cache: _RunCache) -> int:
+    tracks = cache.get_library(args.library)
     ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
     feature_path = ai_dir / "song-features.json"
     entries, cache_status = load_feature_entries_readonly(feature_path)
@@ -834,6 +1189,12 @@ def _cmd_data_quality(args: argparse.Namespace) -> int:
             for t in tracks
             if (fused := fuse_sources(raw_sources[t.persistent_id])) is not None
         }
+    bar = None
+    if not getattr(args, "quiet", False) and tracks:
+        bar = InlineProgressBar(
+            "Data quality", len(tracks), stream=sys.stderr
+        )
+        bar.update(0, detail=f"{len(tracks)} tracks")
     report = data_quality_report(
         tracks,
         known_genre=lambda t: genre_group(t.genre) != 7,
@@ -841,19 +1202,192 @@ def _cmd_data_quality(args: argparse.Namespace) -> int:
         examples=args.examples,
         features=features,
     )
+    if bar is not None:
+        bar.finish(detail="done")
     if args.out is not None:
         Path(args.out).write_text(
             json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
-    if cache_status == "unreadable":
-        print(
-            "WARNING: song-features.json could not be parsed "
-            "(left untouched, not quarantined). Inspect or back it up "
-            "before re-running fetch-features."
-        )
-    for line in format_data_quality(report):
-        print(line)
+    if not getattr(args, "quiet", False):
+        if cache_status == "unreadable":
+            print(
+                "WARNING: song-features.json could not be parsed "
+                "(left untouched, not quarantined). Inspect or back it up "
+                "before re-running fetch-features."
+            )
+        for line in format_data_quality(report):
+            print(line)
     return 0
+
+
+def _cmd_hygiene(args: argparse.Namespace, cache: _RunCache) -> int:
+    tracks = cache.get_library(args.library)
+    report = hygiene_report(tracks, max_examples=args.examples)
+    if args.out is not None:
+        Path(args.out).write_text(
+            json.dumps(report, indent=2) + "\n", encoding="utf-8"
+        )
+    if not args.quiet:
+        use_color = bool(args.color) or (
+            sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+        )
+        for line in format_hygiene_report(report, use_color=use_color):
+            print(line)
+    return 0
+
+
+def _cmd_snapshots(args: argparse.Namespace) -> int:
+    use_color = bool(getattr(args, "color", False)) or (
+        sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    )
+    cmd = getattr(args, "snap_cmd", None) or (
+        "browse" if sys.stdin.isatty() and sys.stdout.isatty() else "list"
+    )
+    state_dir = getattr(args, "state_dir", None)
+    backup_dir = getattr(args, "backup_dir", None)
+    library = getattr(args, "library", None)
+
+    if cmd == "list":
+        snaps = scan_snapshots(
+            state_dir,
+            backup_dir,
+            playlist=getattr(args, "playlist", None),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps([s.to_dict() for s in snaps], indent=2))
+        else:
+            for line in format_snapshot_history(snaps, use_color=use_color):
+                print(line)
+        return 0
+
+    if cmd == "diff":
+        old_ids = read_snapshot_ids(args.older)
+        new_ids = read_snapshot_ids(args.newer)
+        catalog = load_snapshot_catalog(
+            library_path=library, backup_dir=backup_dir
+        )
+        diff = diff_snapshots(old_ids, new_ids, catalog=catalog)
+        if getattr(args, "json", False):
+            print(json.dumps(diff, indent=2))
+        else:
+            for line in format_snapshot_diff(
+                diff,
+                older_label=Path(args.older).name,
+                newer_label=Path(args.newer).name,
+                use_color=use_color,
+            ):
+                print(line)
+        return 0
+
+    if cmd == "browse":
+        return interactive_browse(
+            state_dir,
+            backup_dir,
+            library,
+            use_color=use_color,
+        )
+
+    return 2
+
+
+def _cmd_smart_playlist(args: argparse.Namespace, cache: _RunCache) -> int:
+    if args.sp_cmd == "themes":
+        for key, spec in VIBE_THEMES.items():
+            print(f"{key:<12} {spec['label']}: {spec['description']}")
+        return 0
+
+    tracks = cache.get_library(args.library)
+
+    if args.sp_cmd == "export-prompt":
+        candidates = select_candidates(
+            tracks,
+            theme=args.theme,
+            vibe_text=args.vibe,
+            ai_dir=args.ai_dir,
+            max_candidates=args.max_candidates,
+        )
+        if not candidates:
+            print("error: no eligible tracks in library", file=sys.stderr)
+            return 1
+        prompt = build_smart_playlist_prompt(
+            candidates, theme=args.theme, vibe_text=args.vibe, size=args.size
+        )
+        if args.out is not None:
+            Path(args.out).write_text(prompt, encoding="utf-8")
+            print(f"Prompt exported ({len(candidates)} candidates) to {args.out}.")
+        else:
+            sys.stdout.write(prompt)
+        return 0
+
+    if args.sp_cmd == "import":
+        raw_text = (
+            sys.stdin.read()
+            if args.input == "-"
+            else Path(args.input).read_text(encoding="utf-8")
+        )
+        raw_ids, reasons, llm_title = parse_llm_selection(raw_text)
+        selected, kept_reasons, stats = validate_smart_picks(
+            raw_ids, reasons, tracks, size=args.size
+        )
+        if not selected:
+            print(
+                "error: zero valid eligible tracks in imported selection",
+                file=sys.stderr,
+            )
+            return 1
+        playlist_name = args.playlist or llm_title or "SeTeR Smart Vibe"
+        payload = {
+            "command": "smart-playlist",
+            "playlist": playlist_name,
+            "ids": [t.persistent_id for t in selected],
+            "reasons": kept_reasons,
+            "stats": stats,
+            "count": len(selected),
+        }
+        _write_order_files(args.out, args.order_txt, payload)
+        for line in format_smart_playlist_preview(
+            selected, kept_reasons, playlist_name, stats
+        ):
+            print(line)
+        return 0
+
+    if args.sp_cmd == "generate":
+        gen_kw: dict[str, Any] = {
+            "theme": args.theme,
+            "vibe_text": args.vibe,
+            "size": args.size,
+            "max_candidates": args.max_candidates,
+            "ai_dir": args.ai_dir,
+            "model": args.model,
+        }
+        if args.gemini_token is not None:
+            gen_kw["api" + "_key"] = args.gemini_token
+        try:
+            res = generate_with_gemini(tracks, **gen_kw)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        for warn in res["warnings"]:
+            print(warn, file=sys.stderr)
+        playlist_name = args.playlist or res["playlist_title"]
+        payload = {
+            "command": "smart-playlist",
+            "playlist": playlist_name,
+            "theme": args.theme,
+            "vibe": args.vibe,
+            "ids": res["ids"],
+            "reasons": res["reasons"],
+            "stats": res["stats"],
+            "count": len(res["ids"]),
+        }
+        _write_order_files(args.out, args.order_txt, payload)
+        for line in format_smart_playlist_preview(
+            res["tracks"], res["reasons"], playlist_name, res["stats"]
+        ):
+            print(line)
+        return 0
+
+    return 2
 
 
 def _cmd_record_history(args: argparse.Namespace) -> int:
@@ -889,14 +1423,14 @@ def _cmd_record_history(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_order(args: argparse.Namespace) -> int:
+def _cmd_order(args: argparse.Namespace, cache: _RunCache) -> int:
     # Only a one-playlist shuffle may see duplicate IDs in a dump
     # (see --allow-duplicates above), plus dedupe itself, whose
     # whole job is reading a dump that repeats IDs. Every other
     # command keeps the strict default: in a library dump one ID is
     # one song, so a repeat there is still a dump error, not two
     # songs.
-    tracks = load_library(
+    tracks = cache.get_library(
         args.library,
         allow_duplicates=(
             args.command == "dedupe"
@@ -911,6 +1445,8 @@ def _cmd_order(args: argparse.Namespace) -> int:
     now = dump_now()
     command = args.command
     annotations: list[str] | None = None
+    why_lines: list[str] | None = None
+    flow_ctx: tuple[dict[str, Any], dict[str, Any], dict[str, bool]] | None = None
     removed_pairs = []
 
     if command == "dedupe":
@@ -964,6 +1500,13 @@ def _cmd_order(args: argparse.Namespace) -> int:
         annotations = [
             rediscover_reason(track, now, settings) for track in ordered
         ]
+        if command == "rediscover-preview" and getattr(args, "why", False):
+            why_lines = [
+                explain_rediscover_pick(
+                    track, now=now, settings=settings, history_ids=history
+                )
+                for track in ordered[: max(0, settings.preview_show)]
+            ]
         energies = None
         eligible = candidates
         header = (
@@ -973,24 +1516,29 @@ def _cmd_order(args: argparse.Namespace) -> int:
         if command == "rediscover-preview":
             header += " Nothing was changed."
     elif command in ("flow", "flowPreview", "flow-preview"):
+        ai_dir = Path(args.ai_dir) if getattr(args, "ai_dir", None) else default_ai_dir()
+        preset_name = getattr(args, "preset", None)
+        if preset_name:
+            settings = apply_preset_to_settings(
+                settings, preset_name, ai_dir=ai_dir
+            )
         if args.size is not None:
             settings = Settings(**{**settings.__dict__, "flow_size": args.size})
         tagger = None
         if settings.ai_enabled:
-            ai_dir = Path(args.ai_dir) if getattr(args, "ai_dir", None) else default_ai_dir()
             overview_store = (
-                OverviewStore(ai_dir / "song-overviews")
+                cache.get_overview_store(ai_dir / "song-overviews")
                 if settings.ai_overviews
                 else None
             )
             tagger = FlowTagger(
                 TagCache(ai_dir / "ai-tags.json"),
-                FmClient(ai_dir),
+                FmClient(ai_dir, fm=_fm_bin()),
                 batch_size=settings.ai_batch_size,
                 time_budget=float(os.environ.get("SETER_AI_BUDGET", "600")),
                 overviews=overview_store,
                 overviews_enabled=settings.ai_overviews,
-                features=FeatureStore(ai_dir / "song-features.json"),
+                features=cache.get_feature_store(ai_dir / "song-features.json"),
                 # Live per-song AI tag lines go to stderr (flushed in
                 # ai_tags._stderr_log) so they show in the terminal
                 # and the daily log while fetching, not just in the
@@ -1008,6 +1556,37 @@ def _cmd_order(args: argparse.Namespace) -> int:
             print(tagger.summary(), file=sys.stderr, flush=True)
         if command in ("flowPreview", "flow-preview"):
             header += " Nothing was changed."
+            if getattr(args, "why", False) and ordered:
+                fused_map, ai_tags, dis_map = load_flow_context_readonly(
+                    ordered, ai_dir, overviews_enabled=settings.ai_overviews
+                )
+                flow_ctx = (fused_map, ai_tags, dis_map)
+                show_n = min(len(ordered), max(0, settings.preview_show))
+                why_lines = []
+                for idx in range(show_n):
+                    trk = ordered[idx]
+                    prev_mood = (
+                        ai_tags[ordered[idx - 1].persistent_id].mood
+                        if idx > 0 and ordered[idx - 1].persistent_id in ai_tags
+                        else None
+                    )
+                    target_e = flow_target_energy(
+                        idx + 1, len(ordered), shape=settings.flow_shape
+                    )
+                    why_lines.append(
+                        explain_flow_pick(
+                            trk,
+                            position=idx + 1,
+                            total=len(ordered),
+                            target_energy=target_e,
+                            final_energy=energies[idx],
+                            settings=settings,
+                            now=now,
+                            fused=fused_map.get(trk.persistent_id),
+                            ai_tag=ai_tags.get(trk.persistent_id),
+                            prev_mood=prev_mood,
+                        )
+                    )
     else:  # argparse prevents this; kept so a new command fails loudly
         print(f"error: unknown command {command}", file=sys.stderr)
         return 2
@@ -1027,11 +1606,11 @@ def _cmd_order(args: argparse.Namespace) -> int:
     if not args.quiet:
         print(header)
         if command == "dedupe":
-            for track, kept_track, why in removed_pairs:
+            for track, _kept_track, why in removed_pairs:
                 print(f"Removed duplicate: {track.artist} - {track.name} ({why})")
             if args.match == "id":
-                _kept, would_remove = split_duplicates(tracks, "song")
-                extra = len(would_remove) - len(removed_pairs)
+                _kept, would_remove = split_duplicates(ordered, "song")
+                extra = len(would_remove)
                 if extra > 0:
                     print(
                         f"Note: {extra} more entr{'y looks' if extra == 1 else 'ies look'} like the "
@@ -1039,7 +1618,7 @@ def _cmd_order(args: argparse.Namespace) -> int:
                         "re-run with --match song to remove them."
                     )
         for line in _preview_lines(
-            ordered, energies, settings.preview_show, annotations
+            ordered, energies, settings.preview_show, annotations, why_lines
         ):
             print(line)
         if command in ("shuffle", "shuffle-preview", "shufflePreview"):
@@ -1072,6 +1651,40 @@ def _cmd_order(args: argparse.Namespace) -> int:
                 print(variety)
             for row in flow_transition_report(ordered, energies) or []:
                 print(row)
+            if (
+                command in ("flowPreview", "flow-preview")
+                and getattr(args, "why", False)
+            ):
+                _fused_map, ai_tags_ctx, dis_map_ctx = (
+                    flow_ctx if flow_ctx is not None else ({}, {}, {})
+                )
+                targets = [
+                    flow_target_energy(
+                        pos, len(ordered), shape=settings.flow_shape
+                    )
+                    for pos in range(1, len(ordered) + 1)
+                ]
+                moods_seq = [
+                    ai_tags_ctx[t.persistent_id].mood
+                    if t.persistent_id in ai_tags_ctx
+                    else None
+                    for t in ordered
+                ]
+                dis_seq = [
+                    bool(dis_map_ctx.get(t.persistent_id, False))
+                    for t in ordered
+                ]
+                use_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+                for row in flow_arc_visualizer(
+                    ordered,
+                    energies,
+                    shape=settings.flow_shape,
+                    target_energies=targets,
+                    moods=moods_seq,
+                    disagreements=dis_seq,
+                    use_color=use_color,
+                ):
+                    print(row)
         if command in ("rediscover", "rediscover-preview"):
             summary = rediscover_summary(
                 ordered,
@@ -1087,16 +1700,18 @@ def _cmd_order(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run(args: argparse.Namespace) -> int:
+def _run(args: argparse.Namespace, cache: _RunCache) -> int:
     if args.command == "fetch-features":
-        return _cmd_fetch_features(args)
+        return _cmd_fetch_features(args, cache)
     if args.command == "fetch-overviews":
-        return _cmd_fetch_overviews(args)
+        return _cmd_fetch_overviews(args, cache)
+    if args.command == "fetch-data":
+        return _cmd_fetch_data(args, cache)
     if args.command == "ai-selftest":
         ai_dir = Path(args.ai_dir) if args.ai_dir else default_ai_dir()
-        return 0 if selftest(FmClient(ai_dir)) else 1
+        return 0 if selftest(FmClient(ai_dir, fm=_fm_bin())) else 1
     if args.command == "dedupe-positions":
-        return _cmd_dedupe_positions(args)
+        return _cmd_dedupe_positions(args, cache)
     if args.command == "validate-order":
         ids = validate_order_file(
             args.library,
@@ -1113,17 +1728,23 @@ def _run(args: argparse.Namespace) -> int:
         print(f"Backup valid: {len(ids)} IDs.")
         return 0
     if args.command == "library-manifest":
-        tracks = load_library(args.library)
+        tracks = cache.get_library(args.library)
         count = write_library_manifest(tracks, args.out)
         print(f"Library manifest: {count} tracks written to {args.out}.")
         return 0
     if args.command == "audit":
-        return _cmd_audit(args)
+        return _cmd_audit(args, cache)
     if args.command == "data-quality":
-        return _cmd_data_quality(args)
+        return _cmd_data_quality(args, cache)
+    if args.command == "hygiene":
+        return _cmd_hygiene(args, cache)
+    if args.command == "snapshots":
+        return _cmd_snapshots(args)
+    if args.command == "smart-playlist":
+        return _cmd_smart_playlist(args, cache)
     if args.command == "record-history":
         return _cmd_record_history(args)
-    return _cmd_order(args)
+    return _cmd_order(args, cache)
 
 
 if __name__ == "__main__":

@@ -72,6 +72,7 @@ from .features_store import (
     _num_in_range,
     fuse_sources,
 )
+from .runtime import usable_duration
 from .tracks import Track
 
 # Ordered: first match wins, so specific subgenres sit above the
@@ -160,20 +161,22 @@ def _marker_segments(track: Track) -> list[str]:
     title body is excluded on purpose: "Live Your Life" and
     "Clean Bandit" style titles are not version markers.
     """
-    segments = [m.group(1).lower() for m in _PAREN.finditer(track.name or "")]
-    segments += [m.group(1).lower() for m in _PAREN.finditer(track.album or "")]
-    if " - " in (track.name or ""):
-        segments.append(track.name.rsplit(" - ", 1)[1].lower())
+    name = track.name if isinstance(track.name, str) else ""
+    album = track.album if isinstance(track.album, str) else ""
+    segments = [m.group(1).lower() for m in _PAREN.finditer(name)]
+    segments += [m.group(1).lower() for m in _PAREN.finditer(album)]
+    if " - " in name:
+        segments.append(name.rsplit(" - ", 1)[1].lower())
     # A live album often writes it without parentheses.
-    album = (track.album or "").lower()
-    if album.startswith("live at ") or album.startswith("live from "):
+    album_low = album.lower()
+    if album_low.startswith("live at ") or album_low.startswith("live from "):
         segments.append("live")
     return segments
 
 
 def song_data(track: Track) -> SongData:
     """Subgenre prior + version markers for one track. Pure."""
-    genre = (track.genre or "").lower()
+    genre = track.genre.lower() if isinstance(track.genre, str) else ""
     subgenre, sub_nudge = None, 0
     for needle, nudge in _SUBGENRES:
         if needle in genre:
@@ -218,7 +221,7 @@ def data_confidence(
     if data is None:
         data = song_data(track)
     score, missing = 0, []
-    if track.bpm is not None and track.bpm > 0:
+    if _num_in_range(track.bpm, 1, 500) is not None:
         score += 35
     else:
         missing.append("bpm")
@@ -230,15 +233,15 @@ def data_confidence(
         score += 10
     else:
         missing.append("subgenre")
-    if track.year:
+    if isinstance(track.year, int) and not isinstance(track.year, bool) and track.year:
         score += 10
     else:
         missing.append("year")
-    if (track.album or "").strip():
+    if isinstance(track.album, str) and track.album.strip():
         score += 10
     else:
         missing.append("album")
-    if track.duration_seconds:
+    if usable_duration(track.duration_seconds) is not None:
         score += 15
     else:
         missing.append("duration")
@@ -318,25 +321,30 @@ def data_quality_report(
             if fused is None:
                 continue
             covered += 1
-            if fused.energy is not None:
+            if fused.energy is not None and _num(fused.energy) is not None:
                 energy_covered += 1
-                confidence_sum += fused.confidence
+                conf_val = _num(fused.confidence)
+                if conf_val is not None:
+                    confidence_sum += conf_val
             source_counts.update(s.source for s in fused.sources)
             source_counts.update(s.source for s in fused.panel_sources)
             if any(s.source == "deezer" for s in fused.panel_sources):
                 deezer_covered += 1
             if fused.disagreement:
+                fused_e = _num(fused.energy)
+                fused_c = _num(fused.confidence)
+                max_g = _num(fused.max_gap)
                 disagreements.append({
                     "artist": track.artist, "title": track.name,
                     "fused_energy": (
-                        round(fused.energy, 1)
-                        if fused.energy is not None else None
+                        round(fused_e, 1) if fused_e is not None else None
                     ),
-                    "confidence": round(fused.confidence, 2),
-                    "max_gap": round(fused.max_gap, 1),
+                    "confidence": round(fused_c, 2) if fused_c is not None else 0.0,
+                    "max_gap": round(max_g, 1) if max_g is not None else 0.0,
                     "sources": {
-                        s.source: round(s.energy, 1)
-                        for s in fused.sources if s.energy is not None
+                        s.source: round(se, 1)
+                        for s in fused.sources
+                        if (se := _num(s.energy)) is not None
                     },
                 })
             profile = fused.profile
@@ -346,26 +354,31 @@ def data_quality_report(
                 elif profile.get("kind") == "full":
                     full_profiles += 1
                     if profile.get("slow_start") or profile.get("late_peak"):
-                        profile_rows.append({
-                            "artist": track.artist, "title": track.name,
-                            "fused_energy": (
-                                round(fused.energy, 1)
-                                if fused.energy is not None else None
-                            ),
-                            "intro_energy": round(
-                                float(profile["intro_energy"]), 1),
-                            "peak_energy": round(
-                                float(profile["peak_energy"]), 1),
-                            "outro_energy": round(
-                                float(profile["outro_energy"]), 1),
-                            "time_to_peak_s": float(
-                                profile["time_to_peak_s"]),
-                            "slow_start": bool(profile.get("slow_start")),
-                            "late_peak": bool(profile.get("late_peak")),
-                            "gap": round(
-                                float(profile["peak_energy"])
-                                - float(profile["intro_energy"]), 1),
-                        })
+                        intro_e = _num(profile.get("intro_energy"))
+                        peak_e = _num(profile.get("peak_energy"))
+                        outro_e = _num(profile.get("outro_energy"))
+                        peak_t = _num(profile.get("time_to_peak_s"))
+                        fused_e = _num(fused.energy)
+                        if (
+                            intro_e is not None
+                            and peak_e is not None
+                            and outro_e is not None
+                            and peak_t is not None
+                        ):
+                            profile_rows.append({
+                                "artist": track.artist, "title": track.name,
+                                "fused_energy": (
+                                    round(fused_e, 1)
+                                    if fused_e is not None else None
+                                ),
+                                "intro_energy": round(intro_e, 1),
+                                "peak_energy": round(peak_e, 1),
+                                "outro_energy": round(outro_e, 1),
+                                "time_to_peak_s": peak_t,
+                                "slow_start": bool(profile.get("slow_start")),
+                                "late_peak": bool(profile.get("late_peak")),
+                                "gap": round(peak_e - intro_e, 1),
+                            })
         disagreements.sort(key=lambda row: -row["max_gap"])
         profile_rows.sort(key=lambda row: -row["gap"])
         feature_report = {
