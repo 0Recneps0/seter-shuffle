@@ -72,7 +72,7 @@ import math
 import random
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Optional, Sequence, Union
 
 from .artists import album_key, artist_compare_key
 from .settings import Settings
@@ -91,7 +91,7 @@ def rediscover_target(library_count: int, settings: Settings) -> int:
     return max(settings.rediscover_min, min(settings.rediscover_max, size))
 
 
-def _base_date(track: Track) -> datetime | None:
+def _base_date(track: Track) -> Optional[datetime]:
     """Last play if played and a play date exists, else the date added."""
     if track.played_count > 0 and track.played_date is not None:
         return track.played_date
@@ -222,7 +222,7 @@ def pick_rediscover(
     now: datetime,
     settings: Settings,
     history_ids: Iterable[str] = (),
-    rng: random.Random | None = None,
+    rng: Optional[random.Random] = None,
 ) -> tuple[list[Track], int, int]:
     """Pick Rediscover songs.
 
@@ -320,7 +320,7 @@ def pick_rediscover(
 
 
 def rediscover_reason(
-    track: Track, now: datetime | None, settings: Settings | None = None
+    track: Track, now: Optional[datetime], settings: Optional[Settings] = None
 ) -> str:
     """Why one pick scored the way it did, in the weight's own terms.
 
@@ -378,10 +378,10 @@ def rediscover_reason(
 
 def rediscover_summary(
     picks: Sequence[Track],
-    now: datetime | None,
+    now: Optional[datetime],
     featuring_is_same_artist: bool = True,
     split_collabs: bool = False,
-) -> str | None:
+) -> Optional[str]:
     """One-line summary of a Rediscover pick list.
 
     rediscover and rediscover-preview print only the first
@@ -441,7 +441,7 @@ def rediscover_summary(
 
 
 def load_rediscover_history(
-    path: str | Path, cooldown_days: int, today: date | None = None
+    path: Union[str, Path], cooldown_days: int, today: Optional[date] = None
 ) -> set[str]:
     """Persistent IDs picked within the cooldown window.
 
@@ -472,10 +472,10 @@ def load_rediscover_history(
 
 
 def record_rediscover_history(
-    path: str | Path,
+    path: Union[str, Path],
     picked_ids: Iterable[str],
     cooldown_days: int,
-    today: date | None = None,
+    today: Optional[date] = None,
 ) -> int:
     """Append today's picks and prune entries older than the window.
 

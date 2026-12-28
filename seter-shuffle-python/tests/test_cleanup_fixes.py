@@ -33,6 +33,8 @@ class RediscoverTypeHintsTests(unittest.TestCase):
             rediscover.pick_rediscover,
             rediscover.rediscover_reason,
             rediscover.rediscover_summary,
+            rediscover.load_rediscover_history,
+            rediscover.record_rediscover_history,
         ):
             hints = typing.get_type_hints(fn)
             self.assertTrue(hints)

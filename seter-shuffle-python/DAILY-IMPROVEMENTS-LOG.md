@@ -80,10 +80,26 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
 - **Summary:**
   - Prior commit `43596eae` completed all remaining v4.0+ Improvement Plan items across `[efficiency]`, `[reliability]`, `[ux]`, and `[feature]` (including retiring `options_page.py`, adding `DeezerApiDeprecated` handling, and expanding CI to Python `3.9` + `3.12`).
   - GitHub Actions run `52137659619` on `experimental` failed in `check (3.9)` because `ubuntu-latest` moved to Ubuntu 26.04.1 LTS, where `actions/python-versions` does not provide prebuilt Python `3.9` (`x64`), cancelling `check (3.12)` mid-test-run.
-  - Updated `.github/workflows/ci.yml` to run Python `3.9` on `ubuntu-24.04`, keep Python `3.12` on `ubuntu-latest`, and set `fail-fast: false` so both matrix legs always finish reporting.
+  - Updated `.github/workflows/ci.yml` (`fe93d401`) to run Python `3.9` on `ubuntu-24.04`, keep Python `3.12` on `ubuntu-latest`, and set `fail-fast: false` so both matrix legs always finish reporting.
+  - Run `52143658731` passed `check (3.12, ubuntu-latest)` (1,224/1,224) and passed 1,223/1,224 on `check (3.9, ubuntu-24.04)`, catching a real Python 3.9 bug: `typing.get_type_hints()` in `RediscoverTypeHintsTests.test_type_hints_resolve` failed on PEP 604 `X | Y` annotations in `rediscover.py` (fixed on 2026-12-28).
   - Note: automated prompt still referenced `daily-improvements`; pushed to `experimental` per `AGENTS.md` and the 2026-12-24 NotebookLM plan update (`main` untouched).
 - **Files changed:**
   - `.github/workflows/ci.yml`
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
-- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on package; `E9,F,FA` on tests), `bash -n` and `/bin/bash -n` (bash 3.2), YAML parse check, and GitHub Actions matrix verification on `experimental` (with temporary fake `HOME`).
+- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on package; `E9,F,FA` on tests), `bash -n` and `/bin/bash -n` (bash 3.2), YAML parse check, and GitHub Actions matrix verification on `experimental`.
 - **Next idea (`[ux]` / housekeeping):** Review and set the blank GitHub repository description and topics (requires user confirmation), and confirm the pending manual macOS cache check (`./run.sh fetch-features 10 && ./run.sh fetch-features deezer 10 && ./run.sh data-quality`).
+
+## 2026-12-28 — `[reliability]` Fix Python 3.9 `rediscover.py` type hints and upgrade CI actions to Node 24
+
+- **Summary:**
+  - Finished and pushed the Python 3.9 compatibility fix for `seter_shuffle/rediscover.py` (replacing PEP 604 `X | Y` annotations with `typing.Optional` / `typing.Union` so `typing.get_type_hints()` succeeds under Python 3.9, resolving the single failure in CI run `52143658731`).
+  - Extended `RediscoverTypeHintsTests.test_type_hints_resolve` in `tests/test_cleanup_fixes.py` to cover `load_rediscover_history` and `record_rediscover_history` as well (all 8 annotated helpers with optional/union types).
+  - Upgraded `.github/workflows/ci.yml` from `actions/checkout@v4` and `actions/setup-python@v5` to `actions/checkout@v7` and `actions/setup-python@v7` (both `using: node24`), clearing the GitHub Actions Node.js 20 deprecation warnings.
+  - Note: automated prompt still referenced `daily-improvements`; pushed to `experimental` per `AGENTS.md` and the 2026-12-24 NotebookLM plan update (`main` and `daily-improvements` untouched).
+- **Files changed:**
+  - `seter-shuffle-python/seter_shuffle/rediscover.py`
+  - `seter-shuffle-python/tests/test_cleanup_fixes.py`
+  - `.github/workflows/ci.yml`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on package; `E9,F,FA` on tests), `bash -n` and `/bin/bash -n` (bash 3.2), targeted tests + `test_cleanup_fixes.py` and `test_rediscover*` under temporary fake `HOME`, and live GitHub Actions Python 3.9 + 3.12 matrix verification on `experimental`.
+- **Next idea (`[reliability]` / `[ux]`):** Confirm the `ResourceWarning: unclosed file` seen in Python 3.9 CI logs (isolate and close the handle cleanly), review the blank GitHub repo description/topics with the user, and update the scheduled automation prompt branch from `daily-improvements` to `experimental`.
