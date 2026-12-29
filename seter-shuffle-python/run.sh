@@ -2796,9 +2796,13 @@ menu_options() {
   local skip_recent_note overviews_note
   local red_size_note red_max_note red_cool_note red_stale_note
   local feat_note dedupe_note
-  local filter_query="" reset_num rendered_tui
+  local filter_query="" reset_num rendered_tui use_opt_buttons _opt_btn_rc
   while true; do
     rendered_tui=0
+    use_opt_buttons=0
+    if [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ -z "${SETER_NO_BUTTONS:-}" ] && [ "${TERM:-}" != "dumb" ] && [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] && [ -f "$ROOT/seter_shuffle/terminal_buttons.py" ]; then
+      use_opt_buttons=1
+    fi
     if [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] && [ -f "$ROOT/seter_shuffle/terminal_ui.py" ]; then
       if (
         _m=""
@@ -2812,7 +2816,13 @@ menu_options() {
         _opt_state="${STATE:-${SETER_STATE_DIR:-$HOME/Library/Logs/seter-shuffle-python}}"
         _opt_agents="${SETER_LAUNCHAGENTS_DIR:-$HOME/Library/LaunchAgents}"
         if [ -t 1 ]; then
-          if [ -n "$filter_query" ]; then
+          if [ "$use_opt_buttons" -eq 1 ]; then
+            if [ -n "$filter_query" ]; then
+              run_py seter_shuffle.terminal_ui options --color --no-actions --filter "$filter_query" --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
+            else
+              run_py seter_shuffle.terminal_ui options --color --no-actions --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
+            fi
+          elif [ -n "$filter_query" ]; then
             run_py seter_shuffle.terminal_ui options --color --filter "$filter_query" --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
           else
             run_py seter_shuffle.terminal_ui options --color --state-dir "$_opt_state" --launchagents-dir "$_opt_agents"
@@ -2953,8 +2963,23 @@ menu_options() {
     printf '%s\n' "${C_BOLD_CYAN:-}  p) Probe sort-mapping (one or all yellow/red)${C_RESET:-}"
     printf '%s\n' "${C_BOLD_CYAN:-}  0) Back${C_RESET:-}"
     fi
-    printf 'Choice: '
-    read -r choice || return 0
+    if [ "$rendered_tui" -eq 1 ] && [ "$use_opt_buttons" -eq 1 ]; then
+      _opt_btn_rc=0
+      if [ -n "$filter_query" ]; then
+        choice="$(run_py seter_shuffle.terminal_buttons pick-options --filter "$filter_query")" || _opt_btn_rc=$?
+      else
+        choice="$(run_py seter_shuffle.terminal_buttons pick-options)" || _opt_btn_rc=$?
+      fi
+      if [ "$_opt_btn_rc" -eq 1 ] || [ "$_opt_btn_rc" -eq 130 ]; then
+        return 0
+      elif [ "$_opt_btn_rc" -ne 0 ]; then
+        printf 'Choice: '
+        read -r choice || return 0
+      fi
+    else
+      printf 'Choice: '
+      read -r choice || return 0
+    fi
     case "$choice" in
       1)
         if options_ai_env_set; then
@@ -3326,13 +3351,56 @@ smart_playlist_warn_if_missing() {
   return 0
 }
 
+MENU_BTN_CHOICE=""
+menu_buttons_enabled() {
+  [ -t 0 ] && [ -t 1 ] && [ -t 2 ] \
+    && [ -z "${SETER_NO_BUTTONS:-}" ] \
+    && [ "${TERM:-}" != "dumb" ] \
+    && [ -n "${ROOT:-}" ] && [ -n "${PY:-}" ] \
+    && [ -f "$ROOT/seter_shuffle/terminal_buttons.py" ]
+}
+
+menu_button_prompt() {
+  local title="$1" style="$2" max_cols="$3" hint="$4"
+  shift 4
+  MENU_BTN_CHOICE=""
+  menu_buttons_enabled || return 2
+  local rc=0
+  MENU_BTN_CHOICE="$(
+    run_py seter_shuffle.terminal_buttons pick \
+      --title "$title" \
+      --style "$style" \
+      --max-cols "$max_cols" \
+      --hint "$hint" \
+      "$@"
+  )" || rc=$?
+  return "$rc"
+}
+
 menu_flow_presets() {
-  local pchoice pname
+  local pchoice pname _btn_rc
   while true; do
     printf '\n'
     run_py seter_shuffle.presets list --ai-dir "$(options_dir)" || true
-    printf '\nFlow presets:\n  1) Activate preset (saves baseline)\n  2) Save current Flow settings as custom preset\n  3) Restore saved baseline\n  4) Delete custom preset\n  5) Run Flow preview with a preset (no disk change)\n  0) Back\nChoice: '
-    read -r pchoice || return 0
+    printf '\n'
+    _btn_rc=0
+    menu_button_prompt \
+      "Flow presets" "auto" 2 \
+      "Click or arrows + Enter · or type 0-5 + Enter" \
+      --item "1|1) Activate preset (saves baseline)" \
+      --item "2|2) Save current Flow settings as custom preset" \
+      --item "3|3) Restore saved baseline" \
+      --item "4|4) Delete custom preset" \
+      --item "5|5) Run Flow preview with a preset (no disk change)" \
+      --item "0|0) Back" || _btn_rc=$?
+    if [ "$_btn_rc" -eq 0 ]; then
+      pchoice="$MENU_BTN_CHOICE"
+    elif [ "$_btn_rc" -eq 1 ] || [ "$_btn_rc" -eq 130 ]; then
+      return 0
+    else
+      printf 'Flow presets:\n  1) Activate preset (saves baseline)\n  2) Save current Flow settings as custom preset\n  3) Restore saved baseline\n  4) Delete custom preset\n  5) Run Flow preview with a preset (no disk change)\n  0) Back\nChoice: '
+      read -r pchoice || return 0
+    fi
     case "$pchoice" in
       1)
         printf 'Preset name to activate: '
@@ -3368,21 +3436,41 @@ menu_flow_presets() {
 }
 
 menu_smart_playlist() {
-  local schoice stheme svibe ssize starget spath sconfirm key_ready key_input bridge_line
+  local schoice stheme svibe ssize starget spath sconfirm key_ready key_input bridge_line _btn_rc
   while true; do
     bridge_line="$(run_py seter_shuffle.cli smart-playlist bridge-status 2>/dev/null || true)"
-    printf '\nSmart Vibe Playlist (no API key needed; preview before apply):\n'
-    [ -n "$bridge_line" ] && printf '  %s\n' "$bridge_line"
-    printf '  1) Gemini web (copy prompt -> open gemini.google.com -> paste JSON back)\n'
-    printf '  2) Send prompt to Gemini app inbox (gemini-antigravity-bridge)\n'
-    printf '  3) Import reply from Gemini app inbox\n'
-    printf '  4) Export zero-key prompt to file\n'
-    printf '  5) Import & preview JSON reply (file or clipboard)\n'
-    printf '  6) Generate with Gemini API key (optional)\n'
-    printf '  7) List built-in vibe themes\n'
-    printf '  0) Back\n'
-    printf 'Choice: '
-    read -r schoice || return 0
+    printf '\n'
+    _btn_rc=0
+    menu_button_prompt \
+      "Smart Vibe Playlist (no API key needed; preview before apply)" "auto" 2 \
+      "Click or arrows + Enter · or type 0-7 + Enter" \
+      --item "1|1) Gemini web (copy prompt -> gemini.google.com -> paste JSON)" \
+      --item "2|2) Send prompt to Gemini app inbox (gemini-antigravity-bridge)" \
+      --item "3|3) Import reply from Gemini app inbox" \
+      --item "4|4) Export zero-key prompt to file" \
+      --item "5|5) Import & preview JSON reply (file or clipboard)" \
+      --item "6|6) Generate with Gemini API key (optional)" \
+      --item "7|7) List built-in vibe themes" \
+      --item "0|0) Back" || _btn_rc=$?
+    if [ "$_btn_rc" -eq 0 ]; then
+      [ -n "$bridge_line" ] && printf '  %s\n' "$bridge_line"
+      schoice="$MENU_BTN_CHOICE"
+    elif [ "$_btn_rc" -eq 1 ] || [ "$_btn_rc" -eq 130 ]; then
+      return 0
+    else
+      printf 'Smart Vibe Playlist (no API key needed; preview before apply):\n'
+      [ -n "$bridge_line" ] && printf '  %s\n' "$bridge_line"
+      printf '  1) Gemini web (copy prompt -> open gemini.google.com -> paste JSON back)\n'
+      printf '  2) Send prompt to Gemini app inbox (gemini-antigravity-bridge)\n'
+      printf '  3) Import reply from Gemini app inbox\n'
+      printf '  4) Export zero-key prompt to file\n'
+      printf '  5) Import & preview JSON reply (file or clipboard)\n'
+      printf '  6) Generate with Gemini API key (optional)\n'
+      printf '  7) List built-in vibe themes\n'
+      printf '  0) Back\n'
+      printf 'Choice: '
+      read -r schoice || return 0
+    fi
     case "$schoice" in
       1)
         printf 'Theme (hype/chill/focus/late-night/feel-good/workout, blank for custom): '
@@ -3595,28 +3683,57 @@ if [ "$CMD" = "menu" ]; then
   while true; do
     print_banner
     print_menu_status_header
-    printf '\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
-      "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  2) Rediscover${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  3) Remove duplicates (dedupe)${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  4) Undo last shuffle${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  5) Flow${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  6) Flow preview${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  7) Audit${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  8) Options${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  9) Fetch song data (features & overviews)${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  10) Check iCloud sync status${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  11) Song data quality report${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  12) Inspect source disagreements (>25pt)${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  13) Duplicate & metadata hygiene advisor${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  14) Flow presets${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  15) Browse snapshot history${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  16) Smart vibe playlist (LLM)${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  17) Daily health status${C_RESET:-}" \
-      "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
-    printf 'Choice: '
-    read -r choice || exit 0
+    printf '\n'
+    _btn_rc=0
+    menu_button_prompt \
+      "SeTeR Shuffle" "pill" 2 \
+      "Click or ↑/↓/←/→ + Enter · or type 0-17 + Enter" \
+      --item "1|1) Shuffle a playlist" \
+      --item "2|2) Rediscover" \
+      --item "3|3) Remove duplicates (dedupe)" \
+      --item "4|4) Undo last shuffle" \
+      --item "5|5) Flow" \
+      --item "6|6) Flow preview" \
+      --item "7|7) Audit" \
+      --item "8|8) Options" \
+      --item "9|9) Fetch song data (features & overviews)" \
+      --item "10|10) Check iCloud sync status" \
+      --item "11|11) Song data quality report" \
+      --item "12|12) Inspect source disagreements (>25pt)" \
+      --item "13|13) Duplicate & metadata hygiene advisor" \
+      --item "14|14) Flow presets" \
+      --item "15|15) Browse snapshot history" \
+      --item "16|16) Smart vibe playlist (LLM)" \
+      --item "17|17) Daily health status" \
+      --item "0|0) Quit" || _btn_rc=$?
+    if [ "$_btn_rc" -eq 0 ]; then
+      choice="$MENU_BTN_CHOICE"
+    elif [ "$_btn_rc" -eq 1 ] || [ "$_btn_rc" -eq 130 ]; then
+      exit 0
+    else
+      printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+        "${C_BOLD:-}SeTeR Shuffle${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  1) Shuffle a playlist${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  2) Rediscover${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  3) Remove duplicates (dedupe)${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  4) Undo last shuffle${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  5) Flow${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  6) Flow preview${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  7) Audit${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  8) Options${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  9) Fetch song data (features & overviews)${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  10) Check iCloud sync status${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  11) Song data quality report${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  12) Inspect source disagreements (>25pt)${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  13) Duplicate & metadata hygiene advisor${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  14) Flow presets${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  15) Browse snapshot history${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  16) Smart vibe playlist (LLM)${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  17) Daily health status${C_RESET:-}" \
+        "${C_BOLD_CYAN:-}  0) Quit${C_RESET:-}"
+      printf 'Choice: '
+      read -r choice || exit 0
+    fi
     case "$choice" in
       1)
         menu_pick_playlist shuffle
@@ -3685,8 +3802,26 @@ if [ "$CMD" = "menu" ]; then
         menu_options
         ;;
       9)
-        printf '\n%s\n  Read-only for Music: changes no playlists.\n  1) All recommended (ReccoBeats + Apple previews + Song overviews)\n  2) Measured features only (ReccoBeats + Apple previews)\n  3) ReccoBeats only (fast, via Spotify cache)\n  4) Apple previews only (~20/min, Deezer fallback)\n  5) Deezer panel only (bpm/gain, zero energy vote — before Jan 2027 sunset)\n  6) Song overviews only (Wikipedia + MusicBrainz)\n  0) Back\nChoice: ' "${C_BOLD:-}Fetch song data (features & overviews)${C_RESET:-}"
-        read -r fchoice || exit 0
+        printf '\n'
+        _btn_rc=0
+        menu_button_prompt \
+          "Fetch song data (features & overviews) — read-only for Music" "auto" 2 \
+          "Click or arrows + Enter · or type 0-6 + Enter" \
+          --item "1|1) All recommended (ReccoBeats + Apple + Overviews)" \
+          --item "2|2) Measured features only (ReccoBeats + Apple)" \
+          --item "3|3) ReccoBeats only (fast, via Spotify cache)" \
+          --item "4|4) Apple previews only (~20/min, Deezer fallback)" \
+          --item "5|5) Deezer panel only (bpm/gain, no energy vote)" \
+          --item "6|6) Song overviews only (Wikipedia + MusicBrainz)" \
+          --item "0|0) Back" || _btn_rc=$?
+        if [ "$_btn_rc" -eq 0 ]; then
+          fchoice="$MENU_BTN_CHOICE"
+        elif [ "$_btn_rc" -eq 1 ] || [ "$_btn_rc" -eq 130 ]; then
+          fchoice="0"
+        else
+          printf '%s\n  Read-only for Music: changes no playlists.\n  1) All recommended (ReccoBeats + Apple previews + Song overviews)\n  2) Measured features only (ReccoBeats + Apple previews)\n  3) ReccoBeats only (fast, via Spotify cache)\n  4) Apple previews only (~20/min, Deezer fallback)\n  5) Deezer panel only (bpm/gain, zero energy vote — before Jan 2027 sunset)\n  6) Song overviews only (Wikipedia + MusicBrainz)\n  0) Back\nChoice: ' "${C_BOLD:-}Fetch song data (features & overviews)${C_RESET:-}"
+          read -r fchoice || exit 0
+        fi
         case "$fchoice" in
           1|2|3|4|5|6)
             printf 'Limit per source (blank for all): '

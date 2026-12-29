@@ -122,3 +122,20 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
   - `seter-shuffle-python/tests/test_smart_playlists.py`
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
 - **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on modified package files; `E9,F,FA` on test), `bash -n` and `/bin/bash -n` (bash 3.2), `38/38` unit tests (`test_smart_playlists.py`, `test_options_*.py`), mocked CLI subcommand round-trip checks under temp `HOME`, and read-only live `smart-playlist bridge-status` check (`available, attached`).
+
+## 2026-12-29 — `[ux]` Interactive clickable and arrow-key terminal buttons in `run.sh`
+
+- **Summary:**
+  - Added stdlib-only `seter_shuffle/terminal_buttons.py` (Python 3.9+, zero third-party deps, normal screen buffer so banners, status headers, and history stay in scrollback) rendering responsive multi-column Unicode box buttons (`╭─╮││╰─╯` for compact submenus) and sleek 1-line pill buttons (`[▸ ...]` for dense menus).
+  - Supports SGR mouse reporting (`\x1b[?1000h\x1b[?1006h`) with DSR cursor-position query (`\x1b[6n`) for accurate normal-buffer left-click activation and wheel highlight scrolling, arrow keys (`↑/↓/←/→`, CSI and SS3 forms) plus `Tab`/`Shift-Tab` + `Enter`/`Space` navigation, and direct live typing (`0`–`25`, `p`, `a`, `q`, `f <word>`, `/<word>`, `r <#>`, `? <#>`) echoed on the `Choice:` line.
+  - Uses `termios` `TCSADRAIN` (preserving type-ahead input), single-byte PTY reads (preserving buffered input across consecutive prompts), non-zero terminal size fallback for PTYs reporting `0x0`, `NO_COLOR`-safe reverse-video highlighting, and guaranteed cleanup (`\x1b[?1006l\x1b[?1000l\x1b[?25h` + `termios` & signal restoration) on every exit path (selection, `Ctrl+D`, `Ctrl+C`, `SIGTERM`).
+  - Wired into `run.sh` (bash 3.2-safe, zero new `[@]` expansions) across the main menu (`1`–`17` + `0`), Options submenu (filtered buttons via `pick-options` paired with `terminal_ui options --no-actions`), Fetch song data (`1`–`6` + `0`), Flow presets (`1`–`5` + `0`), and Smart Vibe Playlist (`1`–`7` + `0`), keeping exact plain `printf` + `read -r` fallback whenever stdin/stdout/stderr is not a TTY, `TERM=dumb`, or `SETER_NO_BUTTONS=1`.
+  - Added 13 unit and real-PTY tests in `tests/test_terminal_buttons.py` (including arrow nav, SGR mouse click hit-testing via DSR, typed Options filter command, `Ctrl+D`/`Ctrl+C` cleanup, non-TTY/`SETER_NO_BUTTONS`/`TERM=dumb` fallback, `script` PTY integration, and end-to-end `pty.openpty()` menu -> Options -> filter -> back -> quit).
+  - Note: automated prompt referenced `daily-improvements`; pushed to `experimental` per `AGENTS.md` and the NotebookLM plan note (`main` and `daily-improvements` untouched).
+- **Files changed:**
+  - `seter-shuffle-python/seter_shuffle/terminal_buttons.py`
+  - `seter-shuffle-python/run.sh`
+  - `seter-shuffle-python/tests/test_terminal_buttons.py`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on `seter_shuffle`; `E9,F,FA` on `tests/test_terminal_buttons.py`), `bash -n` and `/bin/bash -n` (bash 3.2) passed; 140/140 targeted tests passed under temporary fake `HOME` (`test_terminal_buttons.py` 13/13 plus 127/127 across `test_terminal_ui.py`, `test_menu_options.py`, `test_menu_full_options.py`, `test_menu_picker.py`, `test_menu_bug.py`, `test_smart_playlists.py`, and `test_flow_presets.py`).
+- **Next idea (`[reliability]`):** Isolate and close the `ResourceWarning: unclosed file <_io.TextIOWrapper name=3 encoding='UTF-8'>` seen in Python 3.9 and 3.12 CI test logs (`run 52412193839`), and ask the user whether to update the scheduled automation prompt branch from `daily-improvements` to `experimental` and fill in the blank GitHub repository description/topics.
