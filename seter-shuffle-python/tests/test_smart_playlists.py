@@ -188,7 +188,7 @@ class SmartPlaylistsTests(unittest.TestCase):
             )
         self.assertEqual(
             captured["url"],
-            "https://mock.gemini.test/v1beta/models/gemini-2.5-flash:generateContent",
+            "https://mock.gemini.test/v1beta/models/gemini-3.5-flash-lite:generateContent",
         )
         self.assertEqual(captured["headers"]["x-goog-api-key"], "SECRET_TOKEN_XYZ")
         self.assertEqual(res["ids"], ["ID000", "ID002", "ID004", "ID006", "ID008"])

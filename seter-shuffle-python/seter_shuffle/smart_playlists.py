@@ -50,7 +50,7 @@ from .runtime import runtime_summary
 from .song_overviews import overview_slug, overview_vibe_line
 from .tracks import Track, _same_length, dump_now, load_library, song_key, split_duplicates
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com"
 GEMINI_WEB_URL = "https://gemini.google.com/app"
 DEFAULT_BRIDGE_CLI_REL = Path("gemini-antigravity-bridge") / "src" / "cli.mjs"
