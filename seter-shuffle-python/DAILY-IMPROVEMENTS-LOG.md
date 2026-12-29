@@ -103,3 +103,22 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
 - **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on package; `E9,F,FA` on tests), `bash -n` and `/bin/bash -n` (bash 3.2), targeted tests + `test_cleanup_fixes.py` and `test_rediscover*` under temporary fake `HOME`, and live GitHub Actions Python 3.9 + 3.12 matrix verification on `experimental`.
 - **Next idea (`[reliability]` / `[ux]`):** Confirm the `ResourceWarning: unclosed file` seen in Python 3.9 CI logs (isolate and close the handle cleanly), review the blank GitHub repo description/topics with the user, and update the scheduled automation prompt branch from `daily-improvements` to `experimental`.
+
+## 2026-12-28 — `[feature]` Zero-API-key Gemini subscription integration (`gemini-antigravity-bridge` + clipboard web flow)
+
+- **Summary:**
+  - Enhanced `seter_shuffle/smart_playlists.py` with zero-API-key Gemini subscription paths:
+    - Local `~/gemini-antigravity-bridge` integration (`resolve_gemini_bridge_cli`, `gemini_bridge_status`, `send_prompt_to_gemini_bridge`, `list_gemini_bridge_replies`, `mark_gemini_bridge_done`, `select_bridge_playlist_reply`) plus `for_bridge=True` prompt reply instructions (`post_handoff_note` + `seter-playlist,<theme>` tags). Never reads bridge tokens or secrets.
+    - macOS clipboard import helper (`read_clipboard_text()` via `pbpaste`) and `--clipboard` option on `smart-playlist import`.
+    - New subcommands: `bridge-status`, `send-bridge`, `import-bridge` (`--id`, `--theme`, `--mark-done`).
+  - Wired all new subcommands and `--clipboard` into `seter_shuffle/cli.py` and `run.sh`, skipping the Music lock unless `--apply` is passed and putting the zero-key Gemini web clipboard & bridge inbox workflows first in menu `16) Smart Vibe Playlists` (leaving optional API key `generate` at choice `6)`). Fixed `import-bridge` menu flow to run `--mark-done` only on `--apply` so previewing never consumes the reply before apply.
+  - Cleaned up the 2 stale `options_page.py` comments in `seter_shuffle/options.py` (`L6`, `L308`).
+  - Added unit & mocked CLI tests in `tests/test_smart_playlists.py` covering `for_bridge=True`, bridge resolve/status/send/list/select/done, and clipboard import.
+- **Files changed:**
+  - `seter-shuffle-python/seter_shuffle/smart_playlists.py`
+  - `seter-shuffle-python/seter_shuffle/cli.py`
+  - `seter-shuffle-python/seter_shuffle/options.py`
+  - `seter-shuffle-python/run.sh`
+  - `seter-shuffle-python/tests/test_smart_playlists.py`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on modified package files; `E9,F,FA` on test), `bash -n` and `/bin/bash -n` (bash 3.2), `38/38` unit tests (`test_smart_playlists.py`, `test_options_*.py`), mocked CLI subcommand round-trip checks under temp `HOME`, and read-only live `smart-playlist bridge-status` check (`available, attached`).

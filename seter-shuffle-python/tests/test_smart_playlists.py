@@ -10,14 +10,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
 from seter_shuffle.smart_playlists import (
+    BRIDGE_PLAYLIST_TAG,
     VIBE_THEMES,
     build_smart_playlist_prompt,
+    gemini_bridge_status,
     generate_with_gemini,
+    list_gemini_bridge_replies,
+    mark_gemini_bridge_done,
     parse_llm_selection,
+    read_clipboard_text,
+    resolve_gemini_bridge_cli,
     resolve_gemini_api_key,
     save_gemini_api_key,
+    select_bridge_playlist_reply,
     select_candidates,
+    send_prompt_to_gemini_bridge,
     validate_smart_picks,
 )
 from seter_shuffle.song_overviews import overview_slug
@@ -345,6 +355,145 @@ class SmartPlaylistsTests(unittest.TestCase):
                 ["ID001", "ID003", "ID005", "ID007", "ID009"],
             )
             self.assertIn("Smart Vibe Playlist: Rainy Coffee (5 songs", proc_imp.stdout)
+
+    def test_prompt_for_bridge_includes_reply_instructions(self):
+        cands = select_candidates(_make_library(6), theme="chill", max_candidates=6)
+        prompt = build_smart_playlist_prompt(cands, theme="chill", size=5, for_bridge=True)
+        self.assertIn("post_handoff_note", prompt)
+        self.assertIn(f"{BRIDGE_PLAYLIST_TAG},chill", prompt)
+
+    def test_gemini_bridge_resolve_status_send_list_select_and_done(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_cli = Path(tmp) / "cli.mjs"
+            fake_cli.write_text("// stub\n", encoding="utf-8")
+
+            path, err = resolve_gemini_bridge_cli(
+                env={"SETER_GEMINI_BRIDGE_CLI": str(fake_cli)},
+                which_fn=lambda name: "/usr/local/bin/node" if name == "node" else None,
+            )
+            self.assertEqual(path, fake_cli)
+            self.assertIsNone(err)
+
+            missing_path, missing_err = resolve_gemini_bridge_cli(
+                env={"SETER_GEMINI_BRIDGE_CLI": str(Path(tmp) / "nope.mjs")},
+                which_fn=lambda _name: "/usr/local/bin/node",
+            )
+            self.assertIsNone(missing_path)
+            self.assertIn("not found", missing_err or "")
+
+            no_node, no_node_err = resolve_gemini_bridge_cli(
+                env={"SETER_GEMINI_BRIDGE_CLI": str(fake_cli)},
+                which_fn=lambda _name: None,
+            )
+            self.assertIsNone(no_node)
+            self.assertIn("node is required", no_node_err or "")
+
+            calls = []
+
+            def fake_run(cmd, **_kw):
+                calls.append(list(cmd))
+                if cmd[2] == "status":
+                    out = json.dumps(
+                        {
+                            "antigravity": {"attached": True},
+                            "inbox": {"pendingForGemini": 1, "pendingForAntigravity": 2},
+                            "oauth": {"clients": 1},
+                        }
+                    )
+                elif cmd[2:4] == ["handoff", "send"]:
+                    out = json.dumps({"id": "note-123", "title": "SeTeR Smart Playlist: SeTeR Hype"})
+                elif cmd[2:4] == ["handoff", "list"]:
+                    out = json.dumps(
+                        {
+                            "items": [
+                                {
+                                    "id": "unrelated-1",
+                                    "body": "just a casual note, no json",
+                                    "tags": ["other"],
+                                    "createdAt": "2026-12-28T12:00:00Z",
+                                },
+                                {
+                                    "id": "old-hype",
+                                    "body": json.dumps({"playlist_title": "Old Hype", "ids": ["ID000"]}),
+                                    "tags": [BRIDGE_PLAYLIST_TAG, "hype"],
+                                    "createdAt": "2026-12-27T12:00:00Z",
+                                },
+                                {
+                                    "id": "new-chill",
+                                    "body": json.dumps(
+                                        {
+                                            "playlist_title": "New Chill",
+                                            "ids": ["ID001", "ID003"],
+                                            "reasons": {"ID001": "calm groove"},
+                                        }
+                                    ),
+                                    "tags": [BRIDGE_PLAYLIST_TAG, "chill"],
+                                    "createdAt": "2026-12-28T13:00:00Z",
+                                },
+                            ]
+                        }
+                    )
+                elif cmd[2:4] == ["handoff", "done"]:
+                    out = json.dumps({"id": cmd[4], "status": "done"})
+                else:
+                    raise AssertionError(f"unexpected cmd: {cmd}")
+                return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+            st = gemini_bridge_status(
+                env={"SETER_GEMINI_BRIDGE_CLI": str(fake_cli)},
+                which_fn=lambda _name: "/usr/local/bin/node",
+                runner=fake_run,
+            )
+            self.assertTrue(st["available"])
+            self.assertTrue(st["attached"])
+            self.assertEqual(st["pending_for_antigravity"], 2)
+
+            sent = send_prompt_to_gemini_bridge(
+                "prompt text",
+                title="SeTeR Smart Playlist: SeTeR Hype",
+                tags=("hype",),
+                no_notify=True,
+                bridge_cli=fake_cli,
+                runner=fake_run,
+            )
+            self.assertEqual(sent["id"], "note-123")
+            self.assertIn("--no-notify", calls[-1])
+            self.assertIn(f"{BRIDGE_PLAYLIST_TAG},hype", calls[-1])
+
+            items = list_gemini_bridge_replies(bridge_cli=fake_cli, runner=fake_run)
+            self.assertEqual(len(items), 3)
+
+            # Without theme filter: skips unrelated note and picks newest tagged playlist reply
+            best = select_bridge_playlist_reply(items)
+            self.assertIsNotNone(best)
+            self.assertEqual(best[0]["id"], "new-chill")
+            self.assertEqual(best[1], ["ID001", "ID003"])
+            self.assertEqual(best[3], "New Chill")
+
+            # With theme filter: prefers matching theme tag over newer unrelated theme
+            hype_pick = select_bridge_playlist_reply(items, theme="hype")
+            self.assertIsNotNone(hype_pick)
+            self.assertEqual(hype_pick[0]["id"], "old-hype")
+
+            # Explicit ID lookup
+            explicit = select_bridge_playlist_reply(items, item_id="old-hype")
+            self.assertIsNotNone(explicit)
+            self.assertEqual(explicit[0]["id"], "old-hype")
+
+            done = mark_gemini_bridge_done("new-chill", bridge_cli=fake_cli, runner=fake_run)
+            self.assertEqual(done["status"], "done")
+
+    def test_clipboard_import_helper(self):
+        with mock.patch("seter_shuffle.smart_playlists.shutil.which", return_value="/usr/bin/pbpaste"):
+            text = read_clipboard_text(
+                runner=lambda cmd, **_kw: subprocess.CompletedProcess(
+                    cmd, 0, stdout='{"ids": ["ID001"]}', stderr=""
+                )
+            )
+            self.assertEqual(text, '{"ids": ["ID001"]}')
+        with mock.patch("seter_shuffle.smart_playlists.shutil.which", return_value=None):
+            with self.assertRaises(RuntimeError):
+                read_clipboard_text()
 
 
 if __name__ == "__main__":

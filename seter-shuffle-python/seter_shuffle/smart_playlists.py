@@ -1,18 +1,23 @@
 """Cloud-LLM Smart Vibe Playlists (Spotify-style, stdlib-only).
 
-Supports two workflows:
-1. User-supplied Gemini API key (`generate`): sends a bounded candidate table
-   (default 250 eligible, deduplicated tracks) to Gemini's `generateContent`
-   endpoint over stdlib `urllib.request`, validates every returned ID against
-   the library, and outputs an order file + preview.
+Supports three workflows — two requiring ZERO API key (great with a
+Gemini web/mobile subscription):
+1. Connected Gemini app bridge (`send-bridge` / `import-bridge`): sends the
+   prompt to the local `~/gemini-antigravity-bridge` shared inbox so your
+   Gemini web/mobile app can reply with `post_handoff_note`, then imports
+   and strictly validates the returned JSON.
 2. Zero-key prompt export & import (`export-prompt` / `import`): writes a
-   self-contained prompt + candidate table to paste into any LLM, then imports
-   and strictly validates the returned JSON back into a verified order file.
+   self-contained prompt + candidate table (or copies to clipboard for
+   `https://gemini.google.com/app`), then imports from file, stdin (`-`), or
+   macOS clipboard (`--clipboard`) and strictly validates every returned ID.
+3. Optional user-supplied Gemini API key (`generate`): sends a bounded
+   candidate table (default 250 eligible, deduplicated tracks) to Gemini's
+   `generateContent` endpoint over stdlib `urllib.request`.
 
 Strictly read-only on Music and caches:
 - Never instantiates `FeatureStore`, `TagCache`, or `OverviewStore`.
 - Never modifies Apple Music playlists (only writes `--out` / `--order-txt`).
-- Never prints or logs the user's Gemini API key.
+- Never prints or logs the user's Gemini API key or bridge secrets.
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -28,7 +35,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .ai_tags import default_ai_dir, track_signature
 from .explain import load_ai_tags_readonly
@@ -45,6 +52,9 @@ from .tracks import Track, _same_length, dump_now, load_library, song_key, split
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com"
+GEMINI_WEB_URL = "https://gemini.google.com/app"
+DEFAULT_BRIDGE_CLI_REL = Path("gemini-antigravity-bridge") / "src" / "cli.mjs"
+BRIDGE_PLAYLIST_TAG = "seter-playlist"
 DEFAULT_SIZE = 30
 MIN_SIZE = 5
 MAX_SIZE = 200
@@ -52,6 +62,8 @@ DEFAULT_MAX_CANDIDATES = 250
 
 # (url, headers, body_bytes) -> (status, body_text)
 HttpPost = Callable[[str, Mapping[str, str], bytes], "tuple[int, str]"]
+# (argv, timeout) -> CompletedProcess
+SubprocessRunner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
 _MAX_RESP_BYTES = 5_000_000
@@ -311,10 +323,12 @@ def build_smart_playlist_prompt(
     theme: str | None = None,
     vibe_text: str | None = None,
     size: int = DEFAULT_SIZE,
+    for_bridge: bool = False,
 ) -> str:
     """Build a self-contained prompt + compact candidate table for any LLM."""
     target_size = min(clamp_playlist_size(size), max(1, len(candidates)))
     vibe_desc = describe_vibe(theme, vibe_text)
+    tag_slug = theme_slug(theme, vibe_text)
     lines = [
         "You are sequencing an Apple Music playlist from the candidate songs below.",
         f"Target vibe: {vibe_desc}",
@@ -332,9 +346,22 @@ def build_smart_playlist_prompt(
         "- Copy each persistent_id verbatim from column 1; never invent IDs.",
         "- Pick each song at most once.",
         f"- Return at most {target_size} IDs.",
-        "",
-        "Candidates (id|artist|title|genre|year|energy|mood|vibe):",
     ]
+    if for_bridge:
+        lines.extend(
+            [
+                "",
+                "Bridge reply instructions:",
+                f"- Reply by calling `post_handoff_note` with ONLY the JSON object above as the body "
+                f"and tags `{BRIDGE_PLAYLIST_TAG},{tag_slug}`.",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "Candidates (id|artist|title|genre|year|energy|mood|vibe):",
+        ]
+    )
     for cand in candidates:
         t = cand.track
         lines.append(
@@ -352,6 +379,239 @@ def build_smart_playlist_prompt(
             )
         )
     return "\n".join(lines) + "\n"
+
+
+def resolve_gemini_bridge_cli(
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    home: Optional[Path] = None,
+    which_fn: Optional[Callable[[str], Optional[str]]] = None,
+) -> tuple[Optional[Path], Optional[str]]:
+    """Locate the optional local gemini-antigravity-bridge CLI and `node`.
+
+    Returns `(cli_path, None)` when ready, or `(None, reason)` explaining why
+    the bridge is unavailable. Never reads bridge secrets or tokens.
+    """
+    source_env = os.environ if env is None else env
+    override = (source_env.get("SETER_GEMINI_BRIDGE_CLI") or "").strip()
+    if override:
+        cli_path = Path(override).expanduser()
+    else:
+        base_home = Path.home() if home is None else home
+        cli_path = base_home / DEFAULT_BRIDGE_CLI_REL
+
+    if not cli_path.is_file():
+        return (
+            None,
+            f"gemini-antigravity-bridge CLI not found at {cli_path} "
+            "(use the zero-key clipboard / Gemini web flow instead).",
+        )
+    finder = shutil.which if which_fn is None else which_fn
+    if finder("node") is None:
+        return (
+            None,
+            "node is required to run gemini-antigravity-bridge "
+            "(install Node.js or use the zero-key clipboard / Gemini web flow).",
+        )
+    return cli_path, None
+
+
+def _run_bridge_cli(
+    args: Sequence[str],
+    *,
+    bridge_cli: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    runner: Optional[SubprocessRunner] = None,
+    timeout: int = 20,
+) -> dict[str, Any]:
+    if bridge_cli is None:
+        cli_path, err = resolve_gemini_bridge_cli(env=env)
+        if cli_path is None:
+            raise RuntimeError(err or "gemini-antigravity-bridge unavailable")
+    else:
+        cli_path = Path(bridge_cli)
+    run_fn = subprocess.run if runner is None else runner
+    cmd = ["node", str(cli_path), *args]
+    proc = run_fn(cmd, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[:240]
+        raise RuntimeError(
+            f"gemini-antigravity-bridge failed (exit {proc.returncode})"
+            + (f": {detail}" if detail else "")
+        )
+    try:
+        parsed = json.loads((proc.stdout or "").strip())
+    except ValueError as exc:
+        raise RuntimeError(
+            f"gemini-antigravity-bridge returned invalid JSON: {exc}"
+        ) from None
+    if not isinstance(parsed, dict):
+        raise RuntimeError("gemini-antigravity-bridge returned unexpected payload")
+    return parsed
+
+
+def gemini_bridge_status(
+    *,
+    env: Optional[Mapping[str, str]] = None,
+    home: Optional[Path] = None,
+    which_fn: Optional[Callable[[str], Optional[str]]] = None,
+    runner: Optional[SubprocessRunner] = None,
+) -> dict[str, Any]:
+    """Read-only bridge availability summary (never prints tokens/secrets)."""
+    cli_path, err = resolve_gemini_bridge_cli(env=env, home=home, which_fn=which_fn)
+    if cli_path is None:
+        return {"available": False, "reason": err or "bridge not available"}
+    info: dict[str, Any] = {"available": True, "cli": str(cli_path)}
+    try:
+        raw = _run_bridge_cli(["status"], bridge_cli=cli_path, runner=runner, timeout=10)
+        ag = raw.get("antigravity") if isinstance(raw.get("antigravity"), dict) else {}
+        inbox = raw.get("inbox") if isinstance(raw.get("inbox"), dict) else {}
+        oauth = raw.get("oauth") if isinstance(raw.get("oauth"), dict) else {}
+        info["attached"] = bool(ag.get("attached"))
+        info["pending_for_gemini"] = int(inbox.get("pendingForGemini") or 0)
+        info["pending_for_antigravity"] = int(inbox.get("pendingForAntigravity") or 0)
+        info["connected_clients"] = int(oauth.get("clients") or 0)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        info["status_error"] = str(exc)
+    return info
+
+
+def send_prompt_to_gemini_bridge(
+    prompt: str,
+    *,
+    title: str,
+    tags: Sequence[str] = (),
+    no_notify: bool = False,
+    bridge_cli: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    runner: Optional[SubprocessRunner] = None,
+) -> dict[str, Any]:
+    """Post a smart-playlist prompt into the Gemini app handoff inbox."""
+    clean_tags: list[str] = [BRIDGE_PLAYLIST_TAG]
+    for tag in tags:
+        norm = re.sub(r"[^a-z0-9-]+", "-", str(tag or "").strip().lower()).strip("-")
+        if norm and norm not in clean_tags:
+            clean_tags.append(norm)
+    args = [
+        "handoff",
+        "send",
+        "--title",
+        title,
+        "--body",
+        prompt,
+        "--tags",
+        ",".join(clean_tags),
+    ]
+    if no_notify:
+        args.append("--no-notify")
+    return _run_bridge_cli(args, bridge_cli=bridge_cli, env=env, runner=runner)
+
+
+def list_gemini_bridge_replies(
+    *,
+    limit: int = 20,
+    bridge_cli: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    runner: Optional[SubprocessRunner] = None,
+) -> list[dict[str, Any]]:
+    """List pending notes sent from Gemini back to Antigravity."""
+    data = _run_bridge_cli(
+        [
+            "handoff",
+            "list",
+            "--direction",
+            "gemini_to_antigravity",
+            "--status",
+            "pending",
+            "--limit",
+            str(max(1, int(limit))),
+        ],
+        bridge_cli=bridge_cli,
+        env=env,
+        runner=runner,
+    )
+    items = data.get("items")
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def mark_gemini_bridge_done(
+    item_id: str,
+    *,
+    bridge_cli: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    runner: Optional[SubprocessRunner] = None,
+) -> dict[str, Any]:
+    """Mark a handled Gemini bridge inbox note as done."""
+    cleaned = (item_id or "").strip()
+    if not cleaned:
+        raise ValueError("bridge item id cannot be empty")
+    return _run_bridge_cli(
+        ["handoff", "done", cleaned],
+        bridge_cli=bridge_cli,
+        env=env,
+        runner=runner,
+    )
+
+
+def select_bridge_playlist_reply(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    item_id: Optional[str] = None,
+    theme: Optional[str] = None,
+) -> Optional[tuple[Mapping[str, Any], list[str], dict[str, str], Optional[str]]]:
+    """Pick the best pending Gemini reply containing valid playlist JSON."""
+    if item_id:
+        target = item_id.strip()
+        for item in items:
+            if str(item.get("id") or "").strip() == target:
+                raw_ids, reasons, title = parse_llm_selection(str(item.get("body") or ""))
+                return item, raw_ids, reasons, title
+        return None
+
+    theme_tag = theme_slug(theme) if theme else None
+
+    def _priority(pair: tuple[int, Mapping[str, Any]]) -> tuple[int, int, str, int]:
+        idx, item = pair
+        raw_tags = item.get("tags")
+        tag_set = (
+            {str(t).strip().lower() for t in raw_tags if isinstance(t, str)}
+            if isinstance(raw_tags, list)
+            else set()
+        )
+        has_playlist_tag = 1 if BRIDGE_PLAYLIST_TAG in tag_set else 0
+        has_theme_tag = 1 if (theme_tag and theme_tag in tag_set) else 0
+        created = str(item.get("createdAt") or item.get("updatedAt") or "")
+        # Higher priority first; break ties by newest timestamp then earlier index.
+        return (has_playlist_tag, has_theme_tag, created, -idx)
+
+    for _idx, item in sorted(enumerate(items), key=_priority, reverse=True):
+        body = str(item.get("body") or "")
+        if not body.strip():
+            continue
+        try:
+            raw_ids, reasons, title = parse_llm_selection(body)
+        except ValueError:
+            continue
+        return item, raw_ids, reasons, title
+    return None
+
+
+def read_clipboard_text(
+    *,
+    runner: Optional[SubprocessRunner] = None,
+) -> str:
+    """Read text from the macOS clipboard via `pbpaste`."""
+    if shutil.which("pbpaste") is None:
+        raise RuntimeError(
+            "pbpaste is not available on this system; pass --input <file> instead."
+        )
+    run_fn = subprocess.run if runner is None else runner
+    proc = run_fn(["pbpaste"], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError("could not read from clipboard (pbpaste failed)")
+    return proc.stdout or ""
 
 
 def resolve_gemini_api_key(
@@ -749,8 +1009,40 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("themes", help="list built-in vibe themes")
+    sub.add_parser(
+        "bridge-status",
+        help="check local gemini-antigravity-bridge availability (no secrets)",
+    )
 
-    p_gen = sub.add_parser("generate", help="generate playlist via Gemini API key")
+    p_send = sub.add_parser(
+        "send-bridge",
+        help="send a zero-key playlist prompt to your connected Gemini app inbox",
+    )
+    p_send.add_argument("--library", required=True)
+    p_send.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
+    p_send.add_argument("--vibe", default=None)
+    p_send.add_argument("--size", type=int, default=DEFAULT_SIZE)
+    p_send.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES)
+    p_send.add_argument("--ai-dir", default=None)
+    p_send.add_argument("--no-notify", action="store_true")
+    p_send.add_argument("--out", default=None, help="also save prompt text to this file")
+
+    p_ib = sub.add_parser(
+        "import-bridge",
+        help="import a playlist JSON reply from your Gemini app handoff inbox",
+    )
+    p_ib.add_argument("--library", required=True)
+    p_ib.add_argument("--id", dest="item_id", default=None, help="specific inbox item ID")
+    p_ib.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
+    p_ib.add_argument("--size", type=int, default=DEFAULT_SIZE)
+    p_ib.add_argument("--playlist", default=None)
+    p_ib.add_argument("--mark-done", action="store_true")
+    p_ib.add_argument("--out", default=None)
+    p_ib.add_argument("--order-txt", default=None)
+
+    p_gen = sub.add_parser(
+        "generate", help="generate playlist via optional Gemini API key"
+    )
     p_gen.add_argument("--library", required=True)
     p_gen.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
     p_gen.add_argument("--vibe", default=None)
@@ -775,10 +1067,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--out", default=None)
 
     p_imp = sub.add_parser(
-        "import", help="import and validate an LLM JSON reply into an order"
+        "import",
+        help="import and validate an LLM JSON reply (file, stdin '-', or --clipboard)",
     )
     p_imp.add_argument("--library", required=True)
-    p_imp.add_argument("--input", required=True, help="JSON reply file (or - for stdin)")
+    p_imp.add_argument("--input", default=None, help="JSON reply file (or - for stdin)")
+    p_imp.add_argument(
+        "--clipboard", action="store_true", help="read reply directly from macOS clipboard"
+    )
     p_imp.add_argument("--size", type=int, default=DEFAULT_SIZE)
     p_imp.add_argument("--playlist", default=None)
     p_imp.add_argument("--out", default=None)
@@ -795,11 +1091,115 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{key:<12} {spec['label']}: {spec['description']}")
         return 0
 
+    if args.cmd == "bridge-status":
+        st = gemini_bridge_status()
+        if not st["available"]:
+            print(f"Gemini bridge: unavailable — {st.get('reason')}")
+            return 1
+        attached = "attached" if st.get("attached") else "not attached"
+        print(
+            f"Gemini bridge: available ({attached}, "
+            f"pending for Antigravity: {st.get('pending_for_antigravity', 0)}, "
+            f"pending for Gemini: {st.get('pending_for_gemini', 0)})"
+        )
+        if st.get("status_error"):
+            print(f"  status warning: {st['status_error']}")
+        return 0
+
     try:
         tracks = load_library(args.library)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+
+    if args.cmd == "send-bridge":
+        candidates = select_candidates(
+            tracks,
+            theme=args.theme,
+            vibe_text=args.vibe,
+            ai_dir=args.ai_dir,
+            max_candidates=args.max_candidates,
+        )
+        if not candidates:
+            print("error: no eligible tracks in library", file=sys.stderr)
+            return 1
+        prompt = build_smart_playlist_prompt(
+            candidates,
+            theme=args.theme,
+            vibe_text=args.vibe,
+            size=args.size,
+            for_bridge=True,
+        )
+        if args.out is not None:
+            Path(args.out).write_text(prompt, encoding="utf-8")
+        title = f"SeTeR Smart Playlist: {default_playlist_name(args.theme, args.vibe)}"
+        tags = (theme_slug(args.theme, args.vibe),)
+        try:
+            sent = send_prompt_to_gemini_bridge(
+                prompt,
+                title=title,
+                tags=tags,
+                no_notify=args.no_notify,
+            )
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        item_id = sent.get("id") or "(unknown)"
+        print(f"Sent {len(candidates)} candidates to your Gemini app inbox (id: {item_id}).")
+        print(
+            'Open Gemini and say: "Check my Antigravity inbox and reply with '
+            'the smart playlist JSON using post_handoff_note."'
+        )
+        print("Then run: ./run.sh smart-playlist import-bridge")
+        return 0
+
+    if args.cmd == "import-bridge":
+        try:
+            items = list_gemini_bridge_replies()
+            match = select_bridge_playlist_reply(
+                items, item_id=args.item_id, theme=args.theme
+            )
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if match is None:
+            print(
+                "error: no pending Gemini bridge reply containing valid playlist JSON "
+                "(reply in Gemini with `post_handoff_note` first, or use clipboard import).",
+                file=sys.stderr,
+            )
+            return 1
+        item, raw_ids, reasons, llm_title = match
+        selected, kept_reasons, stats = validate_smart_picks(
+            raw_ids, reasons, tracks, size=args.size
+        )
+        if not selected:
+            print("error: zero valid eligible tracks in Gemini bridge reply", file=sys.stderr)
+            return 1
+        playlist_name = args.playlist or llm_title or default_playlist_name(args.theme)
+        payload = {
+            "command": "smart-playlist",
+            "playlist": playlist_name,
+            "bridge_item_id": item.get("id"),
+            "ids": [t.persistent_id for t in selected],
+            "reasons": kept_reasons,
+            "stats": stats,
+            "count": len(selected),
+        }
+        _write_outputs(args.out, args.order_txt, payload)
+        for line in format_smart_playlist_preview(
+            selected, kept_reasons, playlist_name, stats
+        ):
+            print(line)
+        bridge_id = str(item.get("id") or "")
+        print(f"Source: Gemini bridge inbox item {bridge_id}")
+        if args.mark_done and bridge_id:
+            try:
+                mark_gemini_bridge_done(bridge_id)
+                print(f"Marked inbox item {bridge_id} as done.")
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                print(f"warning: could not mark inbox item done: {exc}", file=sys.stderr)
+        return 0
 
     if args.cmd == "export-prompt":
         candidates = select_candidates(
@@ -826,13 +1226,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.cmd == "import":
         try:
-            raw_text = (
-                sys.stdin.read()
-                if args.input == "-"
-                else Path(args.input).read_text(encoding="utf-8")
-            )
+            if args.clipboard:
+                raw_text = read_clipboard_text()
+            elif args.input == "-":
+                raw_text = sys.stdin.read()
+            elif args.input:
+                raw_text = Path(args.input).read_text(encoding="utf-8")
+            else:
+                raise ValueError("import requires --input <file|-> or --clipboard")
             raw_ids, reasons, llm_title = parse_llm_selection(raw_text)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 

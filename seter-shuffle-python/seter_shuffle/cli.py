@@ -153,10 +153,18 @@ from .smart_playlists import (
     DEFAULT_SIZE as SMART_DEFAULT_SIZE,
     VIBE_THEMES,
     build_smart_playlist_prompt,
+    default_playlist_name,
     format_smart_playlist_preview,
+    gemini_bridge_status,
     generate_with_gemini,
+    list_gemini_bridge_replies,
+    mark_gemini_bridge_done,
     parse_llm_selection,
+    read_clipboard_text,
+    select_bridge_playlist_reply,
     select_candidates,
+    send_prompt_to_gemini_bridge,
+    theme_slug,
     validate_smart_picks,
 )
 from .snapshots import (
@@ -751,7 +759,39 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_sub = p.add_subparsers(dest="sp_cmd", required=True)
     sp_sub.add_parser("themes", help="list built-in vibe themes")
-    p_sp_gen = sp_sub.add_parser("generate", help="generate playlist via Gemini API key")
+    sp_sub.add_parser(
+        "bridge-status",
+        help="check local gemini-antigravity-bridge availability (no secrets)",
+    )
+    p_sp_send = sp_sub.add_parser(
+        "send-bridge",
+        help="send zero-key prompt to connected Gemini app inbox",
+    )
+    p_sp_send.add_argument("--library", required=True)
+    p_sp_send.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
+    p_sp_send.add_argument("--vibe", default=None)
+    p_sp_send.add_argument("--size", type=int, default=SMART_DEFAULT_SIZE)
+    p_sp_send.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES)
+    p_sp_send.add_argument("--ai-dir", default=None)
+    p_sp_send.add_argument("--no-notify", action="store_true")
+    p_sp_send.add_argument("--out", default=None)
+
+    p_sp_ib = sp_sub.add_parser(
+        "import-bridge",
+        help="import playlist JSON reply from connected Gemini app inbox",
+    )
+    p_sp_ib.add_argument("--library", required=True)
+    p_sp_ib.add_argument("--id", dest="item_id", default=None)
+    p_sp_ib.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
+    p_sp_ib.add_argument("--size", type=int, default=SMART_DEFAULT_SIZE)
+    p_sp_ib.add_argument("--playlist", default=None)
+    p_sp_ib.add_argument("--mark-done", action="store_true")
+    p_sp_ib.add_argument("--out", default=None)
+    p_sp_ib.add_argument("--order-txt", default=None)
+
+    p_sp_gen = sp_sub.add_parser(
+        "generate", help="generate playlist via optional Gemini API key"
+    )
     p_sp_gen.add_argument("--library", required=True)
     p_sp_gen.add_argument("--theme", choices=sorted(VIBE_THEMES), default=None)
     p_sp_gen.add_argument("--vibe", default=None)
@@ -773,9 +813,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_sp_exp.add_argument("--ai-dir", default=None)
     p_sp_exp.add_argument("--out", default=None)
 
-    p_sp_imp = sp_sub.add_parser("import", help="import & validate LLM JSON reply")
+    p_sp_imp = sp_sub.add_parser(
+        "import",
+        help="import & validate LLM JSON reply (file, stdin '-', or --clipboard)",
+    )
     p_sp_imp.add_argument("--library", required=True)
-    p_sp_imp.add_argument("--input", required=True)
+    p_sp_imp.add_argument("--input", default=None)
+    p_sp_imp.add_argument("--clipboard", action="store_true")
     p_sp_imp.add_argument("--size", type=int, default=SMART_DEFAULT_SIZE)
     p_sp_imp.add_argument("--playlist", default=None)
     p_sp_imp.add_argument("--out", default=None)
@@ -1296,7 +1340,116 @@ def _cmd_smart_playlist(args: argparse.Namespace, cache: _RunCache) -> int:
             print(f"{key:<12} {spec['label']}: {spec['description']}")
         return 0
 
+    if args.sp_cmd == "bridge-status":
+        st = gemini_bridge_status()
+        if not st["available"]:
+            print(f"Gemini bridge: unavailable — {st.get('reason')}")
+            return 1
+        attached = "attached" if st.get("attached") else "not attached"
+        print(
+            f"Gemini bridge: available ({attached}, "
+            f"pending for Antigravity: {st.get('pending_for_antigravity', 0)}, "
+            f"pending for Gemini: {st.get('pending_for_gemini', 0)})"
+        )
+        if st.get("status_error"):
+            print(f"  status warning: {st['status_error']}")
+        return 0
+
     tracks = cache.get_library(args.library)
+
+    if args.sp_cmd == "send-bridge":
+        candidates = select_candidates(
+            tracks,
+            theme=args.theme,
+            vibe_text=args.vibe,
+            ai_dir=args.ai_dir,
+            max_candidates=args.max_candidates,
+        )
+        if not candidates:
+            print("error: no eligible tracks in library", file=sys.stderr)
+            return 1
+        prompt = build_smart_playlist_prompt(
+            candidates,
+            theme=args.theme,
+            vibe_text=args.vibe,
+            size=args.size,
+            for_bridge=True,
+        )
+        if args.out is not None:
+            Path(args.out).write_text(prompt, encoding="utf-8")
+        title = f"SeTeR Smart Playlist: {default_playlist_name(args.theme, args.vibe)}"
+        tags = (theme_slug(args.theme, args.vibe),)
+        try:
+            sent = send_prompt_to_gemini_bridge(
+                prompt,
+                title=title,
+                tags=tags,
+                no_notify=args.no_notify,
+            )
+        except (RuntimeError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        item_id = sent.get("id") or "(unknown)"
+        print(
+            f"Sent {len(candidates)} candidates to your Gemini app inbox (id: {item_id})."
+        )
+        print(
+            'Open Gemini and say: "Check my Antigravity inbox and reply with '
+            'the smart playlist JSON using post_handoff_note."'
+        )
+        print("Then run: ./run.sh smart-playlist import-bridge")
+        return 0
+
+    if args.sp_cmd == "import-bridge":
+        try:
+            items = list_gemini_bridge_replies()
+            match = select_bridge_playlist_reply(
+                items, item_id=args.item_id, theme=args.theme
+            )
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if match is None:
+            print(
+                "error: no pending Gemini bridge reply containing valid playlist JSON "
+                "(reply in Gemini with `post_handoff_note` first, or use clipboard import).",
+                file=sys.stderr,
+            )
+            return 1
+        item, raw_ids, reasons, llm_title = match
+        selected, kept_reasons, stats = validate_smart_picks(
+            raw_ids, reasons, tracks, size=args.size
+        )
+        if not selected:
+            print(
+                "error: zero valid eligible tracks in Gemini bridge reply",
+                file=sys.stderr,
+            )
+            return 1
+        playlist_name = args.playlist or llm_title or default_playlist_name(args.theme)
+        payload = {
+            "command": "smart-playlist",
+            "playlist": playlist_name,
+            "bridge_item_id": item.get("id"),
+            "ids": [t.persistent_id for t in selected],
+            "reasons": kept_reasons,
+            "stats": stats,
+            "count": len(selected),
+        }
+        _write_order_files(args.out, args.order_txt, payload)
+        for line in format_smart_playlist_preview(
+            selected, kept_reasons, playlist_name, stats
+        ):
+            print(line)
+        bridge_id = str(item.get("id") or "")
+        print(f"Source: Gemini bridge inbox item {bridge_id}")
+        if args.mark_done and bridge_id:
+            try:
+                mark_gemini_bridge_done(bridge_id)
+                print(f"Marked inbox item {bridge_id} as done.")
+            except (RuntimeError, OSError) as exc:
+                print(f"warning: could not mark inbox item done: {exc}", file=sys.stderr)
+        return 0
 
     if args.sp_cmd == "export-prompt":
         candidates = select_candidates(
@@ -1320,12 +1473,19 @@ def _cmd_smart_playlist(args: argparse.Namespace, cache: _RunCache) -> int:
         return 0
 
     if args.sp_cmd == "import":
-        raw_text = (
-            sys.stdin.read()
-            if args.input == "-"
-            else Path(args.input).read_text(encoding="utf-8")
-        )
-        raw_ids, reasons, llm_title = parse_llm_selection(raw_text)
+        try:
+            if args.clipboard:
+                raw_text = read_clipboard_text()
+            elif args.input == "-":
+                raw_text = sys.stdin.read()
+            elif args.input:
+                raw_text = Path(args.input).read_text(encoding="utf-8")
+            else:
+                raise ValueError("import requires --input <file|-> or --clipboard")
+            raw_ids, reasons, llm_title = parse_llm_selection(raw_text)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         selected, kept_reasons, stats = validate_smart_picks(
             raw_ids, reasons, tracks, size=args.size
         )

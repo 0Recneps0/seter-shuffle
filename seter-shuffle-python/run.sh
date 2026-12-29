@@ -68,8 +68,10 @@
 #   ./run.sh hygiene                read-only duplicate & metadata gaps
 #   ./run.sh flow-presets           manage Flow presets (save/activate)
 #   ./run.sh snapshots              read-only snapshot history browser
-#   ./run.sh smart-playlist         LLM Smart Vibe Playlists (Gemini key
-#                                   or zero-key export-prompt/import)
+#   ./run.sh smart-playlist         Smart Vibe Playlists (no API key:
+#                                   Gemini web clipboard or local
+#                                   gemini-antigravity-bridge; optional
+#                                   API key `generate` also supported)
 #   ./run.sh fetch-features [limit]
 #   ./run.sh fetch-features deezer [limit]
 #                                   fetch measured song features
@@ -3366,13 +3368,18 @@ menu_flow_presets() {
 }
 
 menu_smart_playlist() {
-  local schoice stheme svibe ssize starget spath sconfirm key_ready key_input
+  local schoice stheme svibe ssize starget spath sconfirm key_ready key_input bridge_line
   while true; do
-    printf '\nSmart Vibe Playlist (LLM, preview before apply):\n'
-    printf '  1) Generate with Gemini API key\n'
-    printf '  2) Export zero-key prompt (paste into any LLM)\n'
-    printf '  3) Import & preview LLM JSON reply\n'
-    printf '  4) List built-in vibe themes\n'
+    bridge_line="$(run_py seter_shuffle.cli smart-playlist bridge-status 2>/dev/null || true)"
+    printf '\nSmart Vibe Playlist (no API key needed; preview before apply):\n'
+    [ -n "$bridge_line" ] && printf '  %s\n' "$bridge_line"
+    printf '  1) Gemini web (copy prompt -> open gemini.google.com -> paste JSON back)\n'
+    printf '  2) Send prompt to Gemini app inbox (gemini-antigravity-bridge)\n'
+    printf '  3) Import reply from Gemini app inbox\n'
+    printf '  4) Export zero-key prompt to file\n'
+    printf '  5) Import & preview JSON reply (file or clipboard)\n'
+    printf '  6) Generate with Gemini API key (optional)\n'
+    printf '  7) List built-in vibe themes\n'
     printf '  0) Back\n'
     printf 'Choice: '
     read -r schoice || return 0
@@ -3387,17 +3394,166 @@ menu_smart_playlist() {
         fi
         printf 'Playlist size (5-200, default 30): '
         read -r ssize || return 0
+        spath="$STATE/smart-vibe-prompt-${stheme:-custom}.txt"
+        set -- export-prompt --out "$spath"
+        [ -n "$stheme" ] && set -- "$@" --theme "$stheme"
+        [ -n "$svibe" ] && set -- "$@" --vibe "$svibe"
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        if bash "$ROOT/run.sh" smart-playlist "$@"; then
+          if command -v pbcopy >/dev/null 2>&1 && [ -f "$spath" ]; then
+            pbcopy < "$spath" 2>/dev/null && echo "Copied prompt to clipboard." || true
+          fi
+          if command -v open >/dev/null 2>&1; then
+            open "https://gemini.google.com/app" 2>/dev/null || true
+          fi
+          printf '\nPaste into Gemini (uses your existing subscription), copy the JSON reply,\n'
+          printf 'then press Enter to import from clipboard (or type q to cancel): '
+          read -r sconfirm || return 0
+          case "$sconfirm" in
+            q|Q|quit|no|n) continue ;;
+          esac
+          printf 'Target playlist (blank for reply title, P to pick existing): '
+          read -r starget || return 0
+          if [ "$starget" = "p" ] || [ "$starget" = "P" ]; then
+            menu_pick_playlist smart-target
+            starget="$MENU_PICKED"
+          fi
+          set -- import --clipboard
+          [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+          [ -n "$starget" ] && set -- "$@" --playlist "$starget"
+          if bash "$ROOT/run.sh" smart-playlist "$@"; then
+            printf 'Apply this playlist to Music? [y/N]: '
+            read -r sconfirm || return 0
+            case "$sconfirm" in
+              y|Y|yes|YES)
+                bash "$ROOT/run.sh" smart-playlist "$@" --apply || notify "SeTeR Shuffle: smart-playlist apply failed"
+                ;;
+            esac
+          else
+            notify "SeTeR Shuffle: smart-playlist clipboard import failed"
+          fi
+        else
+          notify "SeTeR Shuffle: smart-playlist export failed"
+        fi
+        ;;
+      2)
+        printf 'Theme (hype/chill/focus/late-night/feel-good/workout, blank for custom): '
+        read -r stheme || return 0
+        svibe=""
+        if [ -z "$stheme" ]; then
+          printf 'Custom vibe description: '
+          read -r svibe || return 0
+        fi
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
+        spath="$STATE/smart-vibe-prompt-${stheme:-custom}.txt"
+        set -- send-bridge --out "$spath"
+        [ -n "$stheme" ] && set -- "$@" --theme "$stheme"
+        [ -n "$svibe" ] && set -- "$@" --vibe "$svibe"
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        bash "$ROOT/run.sh" smart-playlist "$@" || notify "SeTeR Shuffle: send-bridge failed"
+        ;;
+      3)
+        printf 'Optional theme filter (blank for latest playlist JSON): '
+        read -r stheme || return 0
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
+        printf 'Target playlist (blank for reply title, P to pick existing): '
+        read -r starget || return 0
+        if [ "$starget" = "p" ] || [ "$starget" = "P" ]; then
+          menu_pick_playlist smart-target
+          starget="$MENU_PICKED"
+        fi
+        set -- import-bridge
+        [ -n "$stheme" ] && set -- "$@" --theme "$stheme"
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        [ -n "$starget" ] && set -- "$@" --playlist "$starget"
+        if bash "$ROOT/run.sh" smart-playlist "$@"; then
+          printf 'Apply this playlist to Music? [y/N]: '
+          read -r sconfirm || return 0
+          case "$sconfirm" in
+            y|Y|yes|YES)
+              bash "$ROOT/run.sh" smart-playlist "$@" --mark-done --apply || notify "SeTeR Shuffle: smart-playlist apply failed"
+              ;;
+          esac
+        else
+          notify "SeTeR Shuffle: smart-playlist import-bridge failed"
+        fi
+        ;;
+      4)
+        printf 'Theme (hype/chill/focus/late-night/feel-good/workout, blank for custom): '
+        read -r stheme || return 0
+        svibe=""
+        if [ -z "$stheme" ]; then
+          printf 'Custom vibe description: '
+          read -r svibe || return 0
+        fi
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
+        spath="$STATE/smart-vibe-prompt-${stheme:-custom}.txt"
+        set -- export-prompt --out "$spath"
+        [ -n "$stheme" ] && set -- "$@" --theme "$stheme"
+        [ -n "$svibe" ] && set -- "$@" --vibe "$svibe"
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        if bash "$ROOT/run.sh" smart-playlist "$@"; then
+          if command -v pbcopy >/dev/null 2>&1 && [ -f "$spath" ]; then
+            pbcopy < "$spath" 2>/dev/null && echo "Copied prompt to clipboard." || true
+          fi
+        else
+          notify "SeTeR Shuffle: smart-playlist export failed"
+        fi
+        ;;
+      5)
+        printf 'Path to LLM JSON reply file (blank to read from clipboard): '
+        read -r spath || return 0
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
+        printf 'Target playlist (blank for reply title, P to pick existing): '
+        read -r starget || return 0
+        if [ "$starget" = "p" ] || [ "$starget" = "P" ]; then
+          menu_pick_playlist smart-target
+          starget="$MENU_PICKED"
+        fi
+        if [ -n "$spath" ]; then
+          set -- import --input "$spath"
+        else
+          set -- import --clipboard
+        fi
+        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
+        [ -n "$starget" ] && set -- "$@" --playlist "$starget"
+        if bash "$ROOT/run.sh" smart-playlist "$@"; then
+          printf 'Apply this playlist to Music? [y/N]: '
+          read -r sconfirm || return 0
+          case "$sconfirm" in
+            y|Y|yes|YES)
+              bash "$ROOT/run.sh" smart-playlist "$@" --apply || notify "SeTeR Shuffle: smart-playlist apply failed"
+              ;;
+          esac
+        else
+          notify "SeTeR Shuffle: smart-playlist import failed"
+        fi
+        ;;
+      6)
+        printf 'Theme (hype/chill/focus/late-night/feel-good/workout, blank for custom): '
+        read -r stheme || return 0
+        svibe=""
+        if [ -z "$stheme" ]; then
+          printf 'Custom vibe description: '
+          read -r svibe || return 0
+        fi
+        printf 'Playlist size (5-200, default 30): '
+        read -r ssize || return 0
         key_ready=0
         if [ -n "${SETER_GEMINI_API_KEY:-}" ] || [ -n "${GEMINI_API_KEY:-}" ] || [ -f "$(options_dir)/gemini-api-key" ]; then
           key_ready=1
         fi
         if [ "$key_ready" = "0" ]; then
-          echo "No Gemini API key found (SETER_GEMINI_API_KEY / GEMINI_API_KEY / $(options_dir)/gemini-api-key)."
-          printf 'Paste Gemini API key to save (mode 0600, blank to cancel and use export-prompt instead): '
+          echo "No Gemini API key found (optional — use choice 1 or 2 for your Gemini subscription)."
+          printf 'Paste Gemini API key to save (mode 0600, blank to cancel): '
           read -r -s key_input || return 0
           printf '\n'
           if [ -z "$key_input" ]; then
-            echo "Tip: use choice 2) Export zero-key prompt for key-free workflow."
+            echo "Tip: use choice 1 (Gemini web) or 2 (Gemini app bridge) with no API key."
             continue
           fi
           SETER_GEMINI_SAVE_TMP="$key_input" SETER_PKG_ROOT="$ROOT" "$PY" -c 'import os, sys; sys.path.insert(0, os.environ["SETER_PKG_ROOT"]); from seter_shuffle.smart_playlists import save_gemini_api_key; p = save_gemini_api_key(os.environ.pop("SETER_GEMINI_SAVE_TMP"), sys.argv[1]); print("Saved Gemini API key (0600) to %s" % p)' "$(options_dir)"
@@ -3426,57 +3582,7 @@ menu_smart_playlist() {
           notify "SeTeR Shuffle: smart-playlist generate failed"
         fi
         ;;
-      2)
-        printf 'Theme (hype/chill/focus/late-night/feel-good/workout, blank for custom): '
-        read -r stheme || return 0
-        svibe=""
-        if [ -z "$stheme" ]; then
-          printf 'Custom vibe description: '
-          read -r svibe || return 0
-        fi
-        printf 'Playlist size (5-200, default 30): '
-        read -r ssize || return 0
-        spath="$STATE/smart-vibe-prompt-${stheme:-custom}.txt"
-        set -- export-prompt --out "$spath"
-        [ -n "$stheme" ] && set -- "$@" --theme "$stheme"
-        [ -n "$svibe" ] && set -- "$@" --vibe "$svibe"
-        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
-        if bash "$ROOT/run.sh" smart-playlist "$@"; then
-          if command -v pbcopy >/dev/null 2>&1 && [ -f "$spath" ]; then
-            pbcopy < "$spath" 2>/dev/null && echo "Copied prompt to clipboard." || true
-          fi
-        else
-          notify "SeTeR Shuffle: smart-playlist export failed"
-        fi
-        ;;
-      3)
-        printf 'Path to LLM JSON reply file: '
-        read -r spath || return 0
-        [ -n "$spath" ] || { echo "import needs a file path."; continue; }
-        printf 'Playlist size (5-200, default 30): '
-        read -r ssize || return 0
-        printf 'Target playlist (blank for reply title, P to pick existing): '
-        read -r starget || return 0
-        if [ "$starget" = "p" ] || [ "$starget" = "P" ]; then
-          menu_pick_playlist smart-target
-          starget="$MENU_PICKED"
-        fi
-        set -- import --input "$spath"
-        [ -n "$ssize" ] && set -- "$@" --size "$ssize"
-        [ -n "$starget" ] && set -- "$@" --playlist "$starget"
-        if bash "$ROOT/run.sh" smart-playlist "$@"; then
-          printf 'Apply this playlist to Music? [y/N]: '
-          read -r sconfirm || return 0
-          case "$sconfirm" in
-            y|Y|yes|YES)
-              bash "$ROOT/run.sh" smart-playlist "$@" --apply || notify "SeTeR Shuffle: smart-playlist apply failed"
-              ;;
-          esac
-        else
-          notify "SeTeR Shuffle: smart-playlist import failed"
-        fi
-        ;;
-      4)
+      7)
         bash "$ROOT/run.sh" smart-playlist themes || true
         ;;
       0|q|quit) return 0 ;;
@@ -3651,6 +3757,11 @@ fi
 
 if [ "$CMD" = "smart-playlist" ] && [ "${2:-}" = "themes" ]; then
   run_py seter_shuffle.cli smart-playlist themes
+  exit $?
+fi
+
+if [ "$CMD" = "smart-playlist" ] && [ "${2:-}" = "bridge-status" ]; then
+  run_py seter_shuffle.cli smart-playlist bridge-status
   exit $?
 fi
 
@@ -4362,7 +4473,7 @@ case "$CMD" in
   smart-playlist)
     sp_sub="${2:-generate}"
     case "$sp_sub" in
-      themes|generate|export-prompt|import) shift 2 ;;
+      themes|bridge-status|send-bridge|import-bridge|generate|export-prompt|import) shift 2 ;;
       *) sp_sub="generate"; shift ;;
     esac
     sp_apply=0
@@ -4386,10 +4497,10 @@ case "$CMD" in
         *) set -- "$@" "$sp_arg" ;;
       esac
     done
-    if [ "$sp_sub" = "export-prompt" ]; then
-      log "smart-playlist export-prompt (no Music changes)"
-      step "smart-playlist export-prompt" run_py seter_shuffle.cli smart-playlist export-prompt --library "$DUMP" "$@" || exit 1
-      log "smart-playlist export-prompt done; nothing was applied"
+    if [ "$sp_sub" = "export-prompt" ] || [ "$sp_sub" = "send-bridge" ]; then
+      log "smart-playlist $sp_sub (no Music changes)"
+      step "smart-playlist $sp_sub" run_py seter_shuffle.cli smart-playlist "$sp_sub" --library "$DUMP" "$@" || exit 1
+      log "smart-playlist $sp_sub done; nothing was applied"
     else
       log "smart-playlist $sp_sub (preview)"
       step "smart-playlist $sp_sub" run_py seter_shuffle.cli smart-playlist "$sp_sub" --library "$DUMP" --out "$ORDER" --order-txt "$ORDER_TXT" "$@" || exit 1

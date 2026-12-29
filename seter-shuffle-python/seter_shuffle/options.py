@@ -3,7 +3,7 @@
 Centralizes schema metadata, env-var names, validation, atomic file
 writes, env-override locking, and JSON serialization for the
 terminal UI (`terminal_ui.py`) and `run.sh` (`options-state`,
-`options-set`, and `options_page_overrides_json`).
+`options-set`, and `overrides` JSON output).
 
 Standard library only. CLI entry point:
     python3 -m seter_shuffle.options state
@@ -305,7 +305,7 @@ SCHEMA_BY_KEY: dict[str, dict[str, Any]] = {
     entry["key"]: entry for entry in SETTINGS_SCHEMA
 }
 
-# Exact order matches options_page_overrides_json and options_page.py.
+# Exact order matches `options overrides` JSON output.
 OPTION_ENV_VARS: tuple[str, ...] = (
     "SETER_AI",
     "SETER_AI_BLEND",
