@@ -60,13 +60,19 @@ class LockTests(unittest.TestCase):
             ["bash", "-c", f'set -u; STATE="{self.state}"; LOG="{self.state}/log"; {lock_block("run.sh")}\nacquire_lock holder && echo held && exec sleep 30'],
             stdout=subprocess.PIPE, text=True)
         try:
+            assert holder.stdout is not None
             self.assertEqual(holder.stdout.readline().strip(), "held")
             r = self.bash("run.sh", 'if acquire_lock second; then echo GOT; else echo "REFUSED: $LOCK_HOLDER"; fi')
             self.assertIn("REFUSED", r.stdout)
             self.assertNotIn("GOT", r.stdout)
             self.assertIn(f"pid {holder.pid}", r.stdout)
         finally:
-            holder.kill(); holder.wait()
+            try:
+                holder.kill()
+                holder.wait()
+            finally:
+                if holder.stdout is not None:
+                    holder.stdout.close()
 
     def test_stale_lock_from_dead_pid_is_taken_over(self):
         d = self.state / "run.lock.d"

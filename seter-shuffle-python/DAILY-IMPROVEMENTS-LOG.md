@@ -139,3 +139,16 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
 - **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on `seter_shuffle`; `E9,F,FA` on `tests/test_terminal_buttons.py`), `bash -n` and `/bin/bash -n` (bash 3.2) passed; 140/140 targeted tests passed under temporary fake `HOME` (`test_terminal_buttons.py` 13/13 plus 127/127 across `test_terminal_ui.py`, `test_menu_options.py`, `test_menu_full_options.py`, `test_menu_picker.py`, `test_menu_bug.py`, `test_smart_playlists.py`, and `test_flow_presets.py`).
 - **Next idea (`[reliability]`):** Isolate and close the `ResourceWarning: unclosed file <_io.TextIOWrapper name=3 encoding='UTF-8'>` seen in Python 3.9 and 3.12 CI test logs (`run 52412193839`), and ask the user whether to update the scheduled automation prompt branch from `daily-improvements` to `experimental` and fill in the blank GitHub repository description/topics.
+
+## 2026-12-30 — `[reliability]` Close leaked `holder.stdout` pipe in `test_run_lock.py`
+
+- **Summary:**
+  - Reproduced the exact `ResourceWarning: unclosed file <_io.TextIOWrapper name=3 encoding='utf-8'>` flagged in Python 3.9 and 3.12 CI logs (`run 52412193839`) using `python3 -X tracemalloc=5 -W always::ResourceWarning`: it originated in `tests/test_run_lock.py` line 59 (`test_second_run_is_refused_while_owner_alive`), where `holder = subprocess.Popen(..., stdout=subprocess.PIPE, text=True)` never closed `holder.stdout` on cleanup. (Earlier macOS checks skipped it because they only scanned `test_[f-p]*.py`.)
+  - Updated `test_second_run_is_refused_while_owner_alive` to assert `holder.stdout is not None` and close `holder.stdout` inside a nested `finally:` block after `holder.kill()` / `holder.wait()`.
+  - Confirmed zero `ResourceWarning`s across the entire 1,240-test suite (`python3 -W always::ResourceWarning -m unittest discover -s tests`).
+  - Note: automated prompt referenced `daily-improvements`; pushed to `experimental` per `AGENTS.md` and the 2026-12-24 NotebookLM plan update (`main` and `daily-improvements` untouched).
+- **Files changed:**
+  - `seter-shuffle-python/tests/test_run_lock.py`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on `seter_shuffle`; `E9,F,FA` on `tests`), `bash -n` and `/bin/bash -n` (bash 3.2) passed; `test_run_lock.py` 9/9 passed under `-W error::ResourceWarning`; full suite `1,240/1,240` passed under `-W always::ResourceWarning` with zero `ResourceWarning`s in 159.7s under temporary fake `HOME`.
+- **Next idea (`[ux]` / housekeeping):** Complete the manual macOS Terminal / iTerm2 click check of `terminal_buttons.py` (and optionally extend interactive buttons to `menu_pick_playlist` and the `selfprobe` target picker), and ask the user whether to update the scheduled automation prompt branch from `daily-improvements` to `experimental` and fill in the blank GitHub repository description/topics.
