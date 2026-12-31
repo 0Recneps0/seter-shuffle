@@ -152,3 +152,23 @@ Plan & steering notes live in the **SeTeR Shuffle** NotebookLM notebook (`076df6
   - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
 - **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on `seter_shuffle`; `E9,F,FA` on `tests`), `bash -n` and `/bin/bash -n` (bash 3.2) passed; `test_run_lock.py` 9/9 passed under `-W error::ResourceWarning`; full suite `1,240/1,240` passed under `-W always::ResourceWarning` with zero `ResourceWarning`s in 159.7s under temporary fake `HOME`.
 - **Next idea (`[ux]` / housekeeping):** Complete the manual macOS Terminal / iTerm2 click check of `terminal_buttons.py` (and optionally extend interactive buttons to `menu_pick_playlist` and the `selfprobe` target picker), and ask the user whether to update the scheduled automation prompt branch from `daily-improvements` to `experimental` and fill in the blank GitHub repository description/topics.
+
+## 2026-12-31 — `[efficiency]` Single-pass `song-overviews` directory indexing across overview readers
+
+- **Summary:**
+  - Added strictly read-only, fail-soft `list_overview_filenames()` in `song_overviews.py` using `os.scandir()` (checking `.txt` suffix before `entry.is_file()` and catching per-entry `OSError` for broken symlinks) to avoid per-file `stat()` calls and repeated `open()`/`ENOENT` syscalls.
+  - Updated `fetch_missing_overviews()` (`song_overviews.py`) to index `store.root` once before scanning tracks: skips `overview_slug()` when the folder is empty/missing and skips `store.exists()` for uncached tracks, while still checking `store.exists()` on matching `.txt` files so empty/whitespace-only files are still re-fetched.
+  - Updated `_read_overview_vibe_readonly()` / `select_candidates()` (`smart_playlists.py`) to index `song-overviews/` once per run and skip `overview_slug()` (when empty/missing) and `read_text()` for uncached tracks. Benchmark on 5,000 tracks with empty `song-overviews/`: `0.0690s` -> `0.0311s` (**2.2x faster**, eliminating 5,000 `ENOENT` opens); with 200/5,000 cached overviews: `0.0411s` (eliminating 4,800 `ENOENT` opens).
+  - Updated `_read_overview_readonly()` / `load_flow_context_readonly()` (`explain.py`) to index `song-overviews/` lazily on the first track needing `sig` verification (0 scans when `overviews_enabled=False` or no track carries a `sig`) and skip `read_text()` for uncached tracks.
+  - Updated `read_feature_coverage()` (`terminal_ui.py`) to count overview `.txt` files via `os.scandir()` directly (zero new imports to keep menu startup light; avoids per-file `stat()` calls).
+  - Added 7 focused tests in `tests/test_overview_lookup_efficiency.py` (Python 3.9-compatible).
+  - Note: automated prompt referenced `daily-improvements`; pushing to `experimental` per `AGENTS.md` and the 2026-12-24 NotebookLM plan update (`main` and `daily-improvements` untouched).
+- **Files changed:**
+  - `seter-shuffle-python/seter_shuffle/song_overviews.py`
+  - `seter-shuffle-python/seter_shuffle/smart_playlists.py`
+  - `seter-shuffle-python/seter_shuffle/explain.py`
+  - `seter-shuffle-python/seter_shuffle/terminal_ui.py`
+  - `seter-shuffle-python/tests/test_overview_lookup_efficiency.py`
+  - `seter-shuffle-python/DAILY-IMPROVEMENTS-LOG.md`
+- **Verification:** `ruff check --target-version py39` (`E4,E7,E9,F,B,FA` on package; `E9,F,FA` on tests), `bash -n` and `/bin/bash -n` (bash 3.2) passed; 130/130 targeted tests passed in 8.1s; full suite `1,247/1,247` passed in 155.0s under `-W always::ResourceWarning` with zero `ResourceWarning`s under temporary fake `HOME`.
+- **Next idea (`[feature]` / `[ux]`):** Check whether `rediscover.py` (`_sample_picks` precomputed artist/album keys + $O(1)$ count dicts) or extending `terminal_buttons.py` to `menu_pick_playlist` and the `selfprobe` target picker fits best next; confirm pending manual macOS Terminal click check, updating the scheduled automation prompt from `daily-improvements` to `experimental`, and filling in the blank GitHub repo description/topics.

@@ -422,13 +422,18 @@ def read_feature_coverage(
     """Strictly read-only feature & overview cache summary (never quarantines)."""
     overviews_dir = ai_dir / "song-overviews"
     overviews_count = 0
-    if overviews_dir.is_dir():
-        try:
-            overviews_count = sum(
-                1 for p in overviews_dir.iterdir() if p.suffix == ".txt" and p.is_file()
-            )
-        except OSError:
-            overviews_count = 0
+    try:
+        with os.scandir(overviews_dir) as it:
+            for entry in it:
+                if not entry.name.endswith(".txt"):
+                    continue
+                try:
+                    if entry.is_file():
+                        overviews_count += 1
+                except OSError:
+                    continue
+    except OSError:
+        overviews_count = 0
 
     manifest_tracks, manifest_label = _latest_manifest_info(install_root)
     cache_path = ai_dir / "song-features.json"

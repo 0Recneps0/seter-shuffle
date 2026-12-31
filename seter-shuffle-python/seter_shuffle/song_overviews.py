@@ -122,6 +122,29 @@ def overview_slug(artist: str, title: str) -> str:
     return slug[:100] or "unknown-song"
 
 
+def list_overview_filenames(root: str | Path) -> frozenset[str]:
+    """Return existing `.txt` filenames under `root` in one `scandir` pass.
+
+    Strictly read-only and fail-soft: returns an empty frozenset if `root`
+    is missing or unreadable. Checking `entry.is_file()` via `os.scandir()`
+    avoids extra `stat()` syscalls per regular file on macOS and Linux.
+    """
+    names: set[str] = set()
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                if not entry.name.endswith(".txt"):
+                    continue
+                try:
+                    if entry.is_file():
+                        names.add(entry.name)
+                except OSError:
+                    continue
+    except OSError:
+        return frozenset()
+    return frozenset(names)
+
+
 class OverviewStore:
     """One .txt per song under a root directory (the AI state dir)."""
 
@@ -436,6 +459,7 @@ def fetch_missing_overviews(
     on.
     """
     stats = {"checked": 0, "cached": 0, "fetched": 0, "failed": 0, "skipped": 0}
+    available = list_overview_filenames(store.root)
     seen: set[tuple[str, str]] = set()
     missing: list[Track] = []
     for track in tracks:
@@ -447,7 +471,11 @@ def fetch_missing_overviews(
         if not track.artist.strip() or not track.name.strip():
             stats["skipped"] += 1
             continue
-        if store.exists(track):
+        if (
+            available
+            and (overview_slug(track.artist, track.name) + ".txt") in available
+            and store.exists(track)
+        ):
             stats["cached"] += 1
             continue
         missing.append(track)

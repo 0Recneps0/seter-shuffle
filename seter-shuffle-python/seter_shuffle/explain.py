@@ -20,7 +20,7 @@ import json
 import math
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from .ai_tags import CACHE_FORMAT as TAG_CACHE_FORMAT
 from .ai_tags import track_signature
@@ -41,7 +41,7 @@ from .flow import (
 from .rediscover import is_rediscover_eligible, rediscover_weight
 from .settings import Settings
 from .song_data import song_data
-from .song_overviews import overview_slug
+from .song_overviews import list_overview_filenames, overview_slug
 from .tracks import Track
 
 MOOD_CODES: Mapping[str, str] = {
@@ -98,8 +98,20 @@ def load_ai_tags_readonly(path: str | Path) -> tuple[dict[str, dict[str, Any]], 
     return cleaned, "ok"
 
 
-def _read_overview_readonly(ai_dir: Path, track: Track) -> str | None:
-    path = ai_dir / "song-overviews" / (overview_slug(track.artist, track.name) + ".txt")
+def _read_overview_readonly(
+    ai_dir: Path,
+    track: Track,
+    available_overviews: Optional[frozenset[str]] = None,
+) -> Optional[str]:
+    if available_overviews is not None:
+        if not available_overviews:
+            return None
+        filename = overview_slug(track.artist, track.name) + ".txt"
+        if filename not in available_overviews:
+            return None
+    else:
+        filename = overview_slug(track.artist, track.name) + ".txt"
+    path = ai_dir / "song-overviews" / filename
     try:
         text = path.read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
@@ -134,13 +146,21 @@ def load_flow_context_readonly(
     tag_entries, tag_status = load_ai_tags_readonly(base / "ai-tags.json")
     ai_tags: dict[str, AiTag] = {}
     if tag_status == "ok":
+        available_overviews: Optional[frozenset[str]] = None
         for track in tracks:
             entry = tag_entries.get(track.persistent_id)
             if entry is None:
                 continue
             sig = entry.get("sig")
             if sig is not None:
-                overview = _read_overview_readonly(base, track) if overviews_enabled else None
+                if overviews_enabled:
+                    if available_overviews is None:
+                        available_overviews = list_overview_filenames(base / "song-overviews")
+                    overview = _read_overview_readonly(
+                        base, track, available_overviews=available_overviews
+                    )
+                else:
+                    overview = None
                 fused = fused_map.get(track.persistent_id)
                 f_hash = fused.feature_hash() if fused is not None else ""
                 if sig != track_signature(track, overview, f_hash):

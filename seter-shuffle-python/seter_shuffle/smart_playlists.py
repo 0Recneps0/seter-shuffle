@@ -47,7 +47,7 @@ from .features_store import (
 )
 from .flow import MOODS, AiTag, flow_energy
 from .runtime import runtime_summary
-from .song_overviews import overview_slug, overview_vibe_line
+from .song_overviews import list_overview_filenames, overview_slug, overview_vibe_line
 from .tracks import Track, _same_length, dump_now, load_library, song_key, split_duplicates
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -144,8 +144,20 @@ def default_playlist_name(theme: str | None, vibe_text: str | None = None) -> st
     return "SeTeR Smart Vibe"
 
 
-def _read_overview_vibe_readonly(ai_dir: Path, track: Track) -> tuple[str | None, str]:
-    path = ai_dir / "song-overviews" / (overview_slug(track.artist, track.name) + ".txt")
+def _read_overview_vibe_readonly(
+    ai_dir: Path,
+    track: Track,
+    available_overviews: Optional[frozenset[str]] = None,
+) -> tuple[Optional[str], str]:
+    if available_overviews is not None:
+        if not available_overviews:
+            return None, ""
+        filename = overview_slug(track.artist, track.name) + ".txt"
+        if filename not in available_overviews:
+            return None, ""
+    else:
+        filename = overview_slug(track.artist, track.name) + ".txt"
+    path = ai_dir / "song-overviews" / filename
     try:
         text = path.read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
@@ -231,6 +243,7 @@ def select_candidates(
     base = Path(ai_dir) if ai_dir is not None else default_ai_dir()
     feat_entries, feat_status = load_feature_entries_readonly(base / "song-features.json")
     tag_entries, tag_status = load_ai_tags_readonly(base / "ai-tags.json")
+    available_overviews = list_overview_filenames(base / "song-overviews")
     now = dump_now()
     blend = max(0.0, min(1.0, float(ai_blend)))
     cap = max(1, int(max_candidates))
@@ -243,7 +256,9 @@ def select_candidates(
             if entry is not None:
                 fused = fuse_sources(sources_from_entry(entry))
 
-        raw_ov, vibe_line = _read_overview_vibe_readonly(base, track)
+        raw_ov, vibe_line = _read_overview_vibe_readonly(
+            base, track, available_overviews=available_overviews
+        )
 
         ai_tag: AiTag | None = None
         if tag_status == "ok":
