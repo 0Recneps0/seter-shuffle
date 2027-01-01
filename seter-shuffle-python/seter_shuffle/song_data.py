@@ -248,6 +248,46 @@ def data_confidence(
     return score, tuple(missing)
 
 
+def _pct_text(count: int, total: int) -> str:
+    return f"{(100.0 * count / total):.1f}%" if total else "0.0%"
+
+
+def _is_deezer_preview_source(source: SourceFeature) -> bool:
+    if source.source != "apple_preview":
+        return False
+    prov = source.provenance
+    if not isinstance(prov, Mapping):
+        return False
+    return str(prov.get("preview_provider") or "").strip().lower() == "deezer"
+
+
+def _resilience_plays(track: Track) -> int:
+    raw = track.played_count
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return int(raw)
+    return 0
+
+
+def _resilience_example(track: Track) -> dict:
+    return {
+        "persistent_id": track.persistent_id,
+        "artist": track.artist if isinstance(track.artist, str) else "",
+        "title": track.name if isinstance(track.name, str) else "",
+        "played_count": _resilience_plays(track),
+    }
+
+
+def _resilience_sort_key(track: Track) -> tuple[int, str, str, str]:
+    artist = track.artist if isinstance(track.artist, str) else ""
+    title = track.name if isinstance(track.name, str) else ""
+    return (
+        -_resilience_plays(track),
+        artist.casefold(),
+        title.casefold(),
+        str(track.persistent_id),
+    )
+
+
 def _band(score: int) -> str:
     if score >= 80:
         return "80-100"
@@ -308,6 +348,7 @@ def data_quality_report(
         })
     feature_report = None
     if features is not None:
+        ex_cap = max(0, examples)
         source_counts: Counter[str] = Counter()
         disagreements = []
         profile_rows = []
@@ -316,9 +357,21 @@ def data_quality_report(
         covered = 0
         energy_covered = 0
         deezer_covered = 0
+        resilient = 0
+        resilient_local_file = 0
+        resilient_reccobeats = 0
+        resilient_both = 0
+        preview_only_itunes = 0
+        preview_only_deezer = 0
+        deezer_panel_only = 0
+        uncovered = 0
+        deezer_preview_total = 0
+        preview_deezer_tracks: list[Track] = []
+        panel_only_tracks: list[Track] = []
         for track in tracks:
             fused = features.get(track.persistent_id)
             if fused is None:
+                uncovered += 1
                 continue
             covered += 1
             if fused.energy is not None and _num(fused.energy) is not None:
@@ -326,9 +379,45 @@ def data_quality_report(
                 conf_val = _num(fused.confidence)
                 if conf_val is not None:
                     confidence_sum += conf_val
+            voting_by_name = {
+                s.source: s
+                for s in fused.sources
+                if s.energy is not None and _num(s.energy) is not None
+            }
+            has_deezer_panel = any(
+                s.source == "deezer" for s in fused.panel_sources
+            )
+            preview_src = voting_by_name.get("apple_preview")
+            is_deezer_preview = (
+                preview_src is not None
+                and _is_deezer_preview_source(preview_src)
+            )
+            if is_deezer_preview:
+                deezer_preview_total += 1
+            has_local = "local_file" in voting_by_name
+            has_recco = "reccobeats" in voting_by_name
+            if has_local or has_recco:
+                resilient += 1
+                if has_local:
+                    resilient_local_file += 1
+                if has_recco:
+                    resilient_reccobeats += 1
+                if has_local and has_recco:
+                    resilient_both += 1
+            elif preview_src is not None:
+                if is_deezer_preview:
+                    preview_only_deezer += 1
+                    preview_deezer_tracks.append(track)
+                else:
+                    preview_only_itunes += 1
+            elif has_deezer_panel:
+                deezer_panel_only += 1
+                panel_only_tracks.append(track)
+            else:
+                uncovered += 1
             source_counts.update(s.source for s in fused.sources)
             source_counts.update(s.source for s in fused.panel_sources)
-            if any(s.source == "deezer" for s in fused.panel_sources):
+            if has_deezer_panel:
                 deezer_covered += 1
             if fused.disagreement:
                 fused_e = _num(fused.energy)
@@ -381,6 +470,8 @@ def data_quality_report(
                             })
         disagreements.sort(key=lambda row: -row["max_gap"])
         profile_rows.sort(key=lambda row: -row["gap"])
+        preview_deezer_tracks.sort(key=_resilience_sort_key)
+        panel_only_tracks.sort(key=_resilience_sort_key)
         feature_report = {
             "covered": covered,
             "energy_covered": energy_covered,
@@ -390,7 +481,7 @@ def data_quality_report(
                 round(confidence_sum / energy_covered, 3)
                 if energy_covered else 0.0
             ),
-            "disagreements": disagreements[: max(0, examples)],
+            "disagreements": disagreements[:ex_cap],
             "disagreement_count": len(disagreements),
             "full_profiles": full_profiles,
             "snippet_profiles": snippet_profiles,
@@ -398,7 +489,26 @@ def data_quality_report(
                 1 for row in profile_rows if row["slow_start"]),
             "late_peak_count": sum(
                 1 for row in profile_rows if row["late_peak"]),
-            "profile_examples": profile_rows[: max(0, examples)],
+            "profile_examples": profile_rows[:ex_cap],
+            "source_resilience": {
+                "resilient": resilient,
+                "resilient_local_file": resilient_local_file,
+                "resilient_reccobeats": resilient_reccobeats,
+                "resilient_both": resilient_both,
+                "preview_only_itunes": preview_only_itunes,
+                "preview_only_deezer": preview_only_deezer,
+                "deezer_panel_only": deezer_panel_only,
+                "uncovered": uncovered,
+                "deezer_preview_total": deezer_preview_total,
+                "preview_only_deezer_examples": [
+                    _resilience_example(t)
+                    for t in preview_deezer_tracks[:ex_cap]
+                ],
+                "deezer_panel_only_examples": [
+                    _resilience_example(t)
+                    for t in panel_only_tracks[:ex_cap]
+                ],
+            },
         }
     return {
         "features": feature_report,
@@ -470,6 +580,63 @@ def format_data_quality(report: dict) -> list[str]:
                 f"{total} songs (bpm/gain only, no energy vote; "
                 f"{feature_report.get('energy_covered', 0)} songs have "
                 "a fused measured energy).")
+        resilience = feature_report.get("source_resilience")
+        if isinstance(resilience, Mapping):
+            res_count = int(resilience.get("resilient", 0))
+            res_local = int(resilience.get("resilient_local_file", 0))
+            res_recco = int(resilience.get("resilient_reccobeats", 0))
+            res_both = int(resilience.get("resilient_both", 0))
+            pv_itunes = int(resilience.get("preview_only_itunes", 0))
+            pv_deezer = int(resilience.get("preview_only_deezer", 0))
+            dz_panel = int(resilience.get("deezer_panel_only", 0))
+            uncov = int(resilience.get("uncovered", 0))
+            dz_pv_total = int(resilience.get("deezer_preview_total", 0))
+            lines.append("Source resilience (post-Deezer sunset):")
+            lines.append(
+                f"  Resilient (local_file/reccobeats): {res_count}/{total} "
+                f"({_pct_text(res_count, total)}) "
+                f"[local_file {res_local}, reccobeats {res_recco}, "
+                f"both {res_both}]"
+            )
+            lines.append(
+                f"  Preview-only (iTunes): {pv_itunes}/{total} "
+                f"({_pct_text(pv_itunes, total)})"
+            )
+            lines.append(
+                f"  Preview-only (Deezer fallback, cached): "
+                f"{pv_deezer}/{total} ({_pct_text(pv_deezer, total)})"
+            )
+            lines.append(
+                f"  Deezer panel-only (no energy vote): {dz_panel}/{total} "
+                f"({_pct_text(dz_panel, total)})"
+            )
+            lines.append(
+                f"  Uncovered (no measured features): {uncov}/{total} "
+                f"({_pct_text(uncov, total)})"
+            )
+            if dz_pv_total:
+                lines.append(
+                    f"  Active Deezer-fallback previews: {dz_pv_total} "
+                    "(cached; cannot re-fetch after Deezer API ends)."
+                )
+            for row in resilience.get("preview_only_deezer_examples") or ():
+                lines.append(
+                    f"  DEEZER-FALLBACK PREVIEW {row['artist']} - "
+                    f"{row['title']} ({row['played_count']} plays)"
+                )
+            for row in resilience.get("deezer_panel_only_examples") or ():
+                lines.append(
+                    f"  DEEZER-ONLY PANEL {row['artist']} - {row['title']} "
+                    f"({row['played_count']} plays)"
+                )
+            at_risk = pv_deezer + dz_panel
+            if at_risk:
+                noun = "song" if at_risk == 1 else "songs"
+                lines.append(
+                    f"  Tip: run local-file DSP or ReccoBeats to strengthen "
+                    f"{at_risk} Deezer-dependent {noun} "
+                    "(existing cached data stays usable)."
+                )
         for row in feature_report["disagreements"]:
             votes = ", ".join(
                 f"{name} {value:.0f}"
